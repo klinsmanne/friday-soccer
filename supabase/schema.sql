@@ -226,6 +226,14 @@ create table if not exists public.motm_winners (
   primary key (game_id, user_id)
 );
 
+-- What members would like the app to do. Only organizers can read it.
+create table if not exists public.ideas (
+  id          bigint generated always as identity primary key,
+  user_id     uuid not null references public.profiles (id) on delete cascade,
+  body        text not null check (length(body) between 1 and 500),
+  created_at  timestamptz not null default now()
+);
+
 -- Invitations: one per mobile number. The organizer sends the personal link from their own phone, so only
 -- the person holding that number gets it. Each link lets one person ask to join; the organizer approves them once.
 create table if not exists public.invites (
@@ -274,6 +282,7 @@ alter table public.push_subscriptions  enable row level security;
 alter table public.app_secrets         enable row level security;
 alter table public.motm_votes          enable row level security;
 alter table public.motm_winners        enable row level security;
+alter table public.ideas               enable row level security;
 alter table public.invites             enable row level security;
 alter table public.waiver_acceptances  enable row level security;
 revoke all on all tables in schema public from anon, authenticated;
@@ -2431,6 +2440,45 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
+-- Ideas for the app
+-- ---------------------------------------------------------------------
+create or replace function public.send_idea(p_text text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare p profiles := me(); t text := btrim(coalesce(p_text, ''), E' \t\r\n');
+begin
+  if p.blocked or not (p.is_admin or exists (select 1 from memberships where user_id = p.id and status = 'approved')) then
+    raise exception 'Only members can send ideas.';
+  end if;
+  if t = '' then raise exception 'Please write your idea first.'; end if;
+  if length(t) > 500 then raise exception 'Please keep it under 500 characters.'; end if;
+  perform 1 from profiles where id = p.id for update;       -- one at a time, so the limit holds
+  -- Sent again after a lost connection: it is already here.
+  if exists (select 1 from ideas where user_id = p.id and body = t) then return jsonb_build_object('ok', true); end if;
+  if (select count(*) from ideas where user_id = p.id and created_at > now() - interval '1 day') >= 5 then
+    raise exception 'That''s 5 ideas today, thank you! Please send the next one tomorrow.';
+  end if;
+  insert into ideas (user_id, body) values (p.id, t);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function public.admin_ideas() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare a profiles := require_admin();
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'user_id', i.user_id, 'name', p.full_name,
+      'text', i.body, 'at', i.created_at) order by i.id desc)
+    from ideas i join profiles p on p.id = i.user_id), '[]'::jsonb);
+end $$;
+
+create or replace function public.admin_delete_idea(p_idea bigint) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare a profiles := require_admin();
+begin
+  delete from ideas where id = p_idea;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ---------------------------------------------------------------------
 -- Who may call what
 -- ---------------------------------------------------------------------
 do $$
@@ -2484,3 +2532,6 @@ grant execute on function public.admin_games()                                to
 grant execute on function public.admin_payments()                             to authenticated;
 grant execute on function public.motm_vote(bigint, uuid)                      to authenticated;
 grant execute on function public.motm_history()                               to authenticated;
+grant execute on function public.send_idea(text)                              to authenticated;
+grant execute on function public.admin_ideas()                                to authenticated;
+grant execute on function public.admin_delete_idea(bigint)                    to authenticated;

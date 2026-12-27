@@ -26,6 +26,11 @@ live, never a weakness that is still open.
 
 ## Checks
 `bash tests/security.sh` runs the database and server security checks. It needs the local Postgres used by `tests/run.sh`.
+`bash tests/attacks.sh` attacks a local copy: a stranger calls every function, requests race each other, and scripts are hidden in typed text.
+When you find a new way in, add it there or to `tests/security_test.sql`.
+
+After a database update, check on the live database that visitors can execute only `public_config()`. Always run the whole `schema.sql`:
+the permissions block at its end is what keeps new functions private.
 
 ## Reporting a problem
 Tell the organizer privately. Please don't open a public issue.

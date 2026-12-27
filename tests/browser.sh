@@ -4,4 +4,4 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source tests/lib/testdb.sh
 make_test_db fs_web
-node tests/browser_test.mjs "$DB" "${PORT:-8791}"
+node tests/browser_test.mjs "$DB" "${PORT:-$(free_port)}"

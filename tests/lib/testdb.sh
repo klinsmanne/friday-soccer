@@ -15,3 +15,5 @@ make_test_db() {
   fi
   rm -f "$schema" "$schema.log"
 }
+# A port nothing else is using, so checks in two folders at once don't talk to each other's server.
+free_port() { node -e "const s = require('net').createServer().listen(0, () => { console.log(s.address().port); s.close(); })"; }

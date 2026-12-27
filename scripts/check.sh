@@ -9,6 +9,7 @@ logs="$(mktemp -d)"; trap 'rm -rf "$logs"' EXIT
 names=(); pids=()
 part() { names+=("$1"); "${@:2}" >"$logs/$1" 2>&1 & pids+=($!); }
 part rules bash tests/run.sh
+part upgrade bash tests/upgrade.sh
 part server node --import ./tests/cf-stub.mjs tests/server_test.mjs
 part security bash tests/security.sh
 part simulate bash tests/simulate.sh
@@ -23,6 +24,8 @@ collect
 part attacks bash tests/attacks.sh
 if [ -n "$browser" ]; then part browser bash tests/browser.sh; fi
 collect
+# Speed runs alone, because anything beside it would make the app look slow.
+if [ -n "$browser" ]; then part speed bash tests/speed.sh; collect; fi
 if [ -n "$failed" ]; then echo "FAILED:$failed"; exit 1; fi
 echo "$last"
 [[ "$last" != FAILED* ]]

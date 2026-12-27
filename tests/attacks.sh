@@ -27,6 +27,6 @@ for p in "${pids[@]}"; do wait "$p"; done
   || { echo "FAILED: two payments at once were not settled as one kept and one returned"; exit 1; }
 echo "ok - two payments reported 20 times at once: one kept, one returned"
 
-if node -e "require('playwright')" 2>/dev/null; then node tests/attacks_browser.mjs "$DB" "${ATTACK_PORT:-8792}"
+if node -e "require('playwright')" 2>/dev/null; then node tests/attacks_browser.mjs "$DB" "${ATTACK_PORT:-$(free_port)}"
 else echo "Playwright is not installed: SKIPPED the typed-text attacks"; fi
 echo "ALL ATTACKS FAILED, AS THEY SHOULD"

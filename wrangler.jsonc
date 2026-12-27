@@ -22,5 +22,10 @@
     "SITE_URL": "https://signup.midwestfc.workers.dev",
     "GMAIL_USER": "ackerman.elitesoccer@gmail.com"
   },
-  "keep_vars": true
+  "keep_vars": true,
+  // Cloudflare builds a copy of the site for every pull request. The copy gets no live address, key or secret,
+  // so it can't reach the database, take payments or send email. Previews never run the every-minute job.
+  "previews": {
+    "vars": { "SUPABASE_URL": "https://preview.invalid", "SUPABASE_ANON_KEY": "preview", "SITE_URL": "", "GMAIL_USER": "" }
+  }
 }

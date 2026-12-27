@@ -25,6 +25,8 @@ Someone standing in a parking lot, phone in one hand, should get a spot in Frida
 | Text contrast, keyboard use, labels, zoom to 200% | WCAG 2.2 AA |
 | Layout | works from 320 px phones to desktop, with no sideways scrolling |
 
+`tests/speed_test.mjs` measures the three speed targets on a slowed-down phone and fails a change that misses one.
+
 ## Not now
 - iPhone and Android store apps come later, when the owner says so. Until then, don't build anything that would have to be thrown
   away: keep rules in the database and out of the screens, so another app could use the same ones.

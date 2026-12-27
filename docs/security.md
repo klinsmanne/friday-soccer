@@ -13,6 +13,32 @@ live, never a weakness that is still open.
 | Organizer | `profiles.is_admin`, not blocked | everything under Organizer |
 | Server (Cloudflare Worker) | Supabase secret key | database functions that move money or send messages |
 
+## What we protect, and from whom
+Use this to decide how much protection something deserves. It is a weekly game for a few dozen people who mostly know each other, with small payments.
+
+What matters, in this order:
+1. **Money:** nobody is charged wrongly, and nobody gets a spot or a refund they shouldn't.
+2. **Members' details:** phone numbers, emails and names stay with the people named under "Who can do what".
+3. **Fairness:** the order of sign-ups, the waitlist and the votes can't be bent.
+4. **The app being up,** above all on Monday at 2:00 PM.
+
+Who we plan for:
+- A member who has read this code and calls the database directly, to get a spot, a refund or a vote they shouldn't. This is the likeliest one.
+- Someone outside who finds the address, gets a forwarded invitation, or runs a tool that tries every page.
+- Someone holding a member's unlocked phone or email. They can act as that member, and nothing more.
+- Someone who gets into an organizer's email. That opens everyone's details, so organizers should use two-step verification for that mailbox.
+- Our own mistakes: a bad release, a leaked key, a request that arrives twice.
+
+What we accept, so don't add steps for players because of it:
+- An organizer can see members' details and is trusted. We keep the list of organizers short.
+- Someone who takes over an email account can sign in as its owner. Email codes are the only sign-in, by choice.
+- A member can see who else is in their game. That is the point of the list.
+- Someone can photograph a screen or tell a friend the time of a game.
+- We don't defend against a government, or against Cloudflare, Supabase, Stripe, Google or GitHub themselves.
+
+A protection that costs every player a step needs a likely attacker and real harm from the list above. Otherwise fix it where players don't
+see it, or leave it out.
+
 ## Rules for every change
 1. **No direct table access.** Row level security is on for every table and players have no table rights. New tables need the same.
 2. **Functions are private by default.** Grant a function to `authenticated` only if players need it, and add it to the list in `tests/security_test.sql`.

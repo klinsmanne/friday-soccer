@@ -2,10 +2,11 @@
 
 Live app for a weekly pickup soccer game: real members and, once Stripe is live, real money.
 What the app must do is in `docs/game-rules.md`. If code and that file disagree, ask the owner which is right.
-What makes it good to use is in `docs/product-principles.md`.
+What makes it good to use is in `docs/product-principles.md`, how it looks and sounds in `docs/design.md`, and what security protects
+against, and what it doesn't, in `docs/security.md`. Read the one your change touches.
 
 ## Commands
-- All checks: `bash scripts/check.sh` (starts its own local Postgres 16; takes about 30 seconds)
+- All checks: `bash scripts/check.sh` (starts its own local Postgres 16; takes about 80 seconds)
 - Local preview with fake sign-in and payments: `bash scripts/preview.sh [port]`
 
 ## Things the code doesn't tell you

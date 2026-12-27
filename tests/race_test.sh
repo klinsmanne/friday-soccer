@@ -20,6 +20,25 @@ for p in "${pids[@]}"; do wait $p; done
 RESULT=$($PSQL -t -A -c "select count(*) filter (where status='holding') || ' got spots, ' || count(*) filter (where status='waitlisted') || ' waitlisted' from registrations")
 if [ "$RESULT" = "18 got spots, 22 waitlisted" ]; then echo "ok - 40 simultaneous taps: exactly $RESULT"; else echo "FAILED race: $RESULT"; exit 1; fi
 
+# The same two moments, forced: the first person's sign-up (or the organizer's cancellation) is still being saved when the next
+# sign-up arrives. The next one has to wait for it, not decide from the old list.
+$PSQL -c "delete from registrations" -c "update games set max_players = 1" >/dev/null
+read -r ONE TWO < <($PSQL -t -A -F ' ' -c "select min(id::text), max(id::text) from auth.users where email like 'race%'")
+T="set test.now = '2026-10-12 14:00:01 America/Chicago'"
+$PSQL -c "$T" -c "begin" -c "select claim_spot('$ONE', $GAME)" -c "select pg_sleep(1)" -c "commit" >/dev/null &
+first=$!
+sleep 0.4
+OUT=$($PSQL -t -A -c "$T" -c "select claim_spot('$TWO', $GAME)->>'action'" 2>&1 || true)
+wait $first
+if [ "$OUT" = "waitlisted" ]; then echo "ok - two sign-ups for the last spot at the same moment: one spot, one on the waitlist"; else echo "FAILED race: the second sign-up for one spot got: $OUT"; exit 1; fi
+$PSQL -c "delete from registrations" -c "begin" -c "update games set cancelled_at = clock() where id = $GAME" -c "select pg_sleep(1)" -c "commit" >/dev/null &
+first=$!
+sleep 0.4
+OUT=$($PSQL -t -A -c "$T" -c "select claim_spot('$ONE', $GAME)->>'error'" 2>&1 || true)
+wait $first
+if [ "$OUT" = "This game was cancelled." ]; then echo "ok - nobody can pay for a game that is being cancelled"; else echo "FAILED race: signing up during a cancellation got: $OUT"; exit 1; fi
+$PSQL -c "update games set cancelled_at = null, max_players = 18" -c "$T" -c "select claim_spot('$ONE', $GAME)" >/dev/null
+
 # Two people using the same invitation at the same moment, 20 times over: only one ever gets in.
 $PSQL -c "delete from invites" -c "insert into invites (phone, category_ids, token, expires_at) select '+1312556' || lpad(i::text, 4, '0'), '{friday}', 'race-' || i, clock() + interval '1 day' from generate_series(1, 20) i" \
   -c "delete from memberships" >/dev/null

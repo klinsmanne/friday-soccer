@@ -12,6 +12,8 @@ description: Turn a mistake into something that stops it happening again. Use af
    - a note in project memory, if it is about how the owner wants things done
 3. Look for the same mistake elsewhere and fix it there too.
 4. When you add a line, look for one that is out of date and remove it. These files work because they are short.
-5. Don't write a rule for a mistake that happened once and that a test now covers. Never weaken a test or a safety rule here.
+5. If a review missed it, save the change that got through as a new case beside the others in the project folder,
+   `/mnt/project-files/reviews/reviewer-test/`, and follow the README there to test the reviewer again.
+6. Don't write a rule for a mistake that happened once and that a test now covers. Never weaken a test or a safety rule here.
 
 Changes to these files go through a pull request like any other change.

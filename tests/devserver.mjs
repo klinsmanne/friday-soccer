@@ -1,6 +1,7 @@
 // Local preview server: serves the website and fakes Supabase/Stripe using a local Postgres.
 // node tests/devserver.mjs <database> [port]
 import http from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -84,8 +85,11 @@ http.createServer(async (req, res) => {
     if (p === '/api/kick' || p === '/api/confirm') return send(res, 200, { ok: true });
     const file = path.join(ROOT, p === '/' ? 'index.html' : p === '/privacy' ? 'privacy.html' : p);
     const data = await readFile(file);
-    res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Content-Security-Policy': pageRules });
-    res.end(data);
+    const head = { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Content-Security-Policy': pageRules };
+    // Text is sent compressed, as Cloudflare does, so tests/speed_test.mjs measures realistic downloads.
+    const small = /\.(html|js|css|webmanifest)$/.test(file) && /gzip/.test(req.headers['accept-encoding'] || '');
+    res.writeHead(200, small ? { ...head, 'Content-Encoding': 'gzip' } : head);
+    res.end(small ? gzipSync(data) : data);
   } catch (e) {
     send(res, 404, { error: e.message });
   }

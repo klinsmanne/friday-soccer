@@ -113,8 +113,33 @@ try {
   await player.fill('#n', 'Sam Player'); await player.click('button:has-text("Save")'); await see(player, 'Coming soon');
   await boss.reload(); await see(boss, 'Sam Player'); assert.equal(await boss.locator('.person', { hasText: 'splayer' }).count(), 0); ok('a member with an old saved screen can still save their profile');
 
-  // Scheduling
-  await goto(boss, '#/admin/games');
+  // Scheduling: the offer to add the next games, starting from nothing
+  const datesOf = async (day) => JSON.parse(execFileSync('psql', ['-h', process.env.PGHOST || '/tmp/pg', '-U', 'postgres', '-X', '-q', '-t', '-A', '-d', DB, '-c',
+    `select coalesce(json_agg(to_char(kickoff_at at time zone tz(), 'YYYY-MM-DD HH24:MI') order by kickoff_at), '[]') from games where category_id = '${day}'`]).toString());
+  await goto(boss, '#/'); await boss.reload(); await see(boss, 'No games are coming up'); await screen(boss, 'home-no-games');
+  assert.equal(await player.locator('text=No games are coming up').count(), 0);
+  await boss.click('text=No games are coming up');
+  await boss.click('text=Add the next 8 Fridays'); await see(boss, 'Friday, October 16'); await see(boss, 'Friday, December 4');
+  await see(boss, 'Each game is at 10:00 PM, Ackerman Soccer, $8.05, 18 spots'); await screen(boss, 'add-next');
+  await boss.click('.modal button:has-text("Cancel")'); assert.deepEqual(await datesOf('friday'), []); ok('the organizer is offered the next games, and nothing is added without a yes');
+  await boss.click('text=Add the next 8 Fridays');
+  for (const x of await boss.locator('.weeks input').all()) await x.uncheck();
+  assert.ok(await boss.locator('.modal button:has-text("Choose at least one date")').isDisabled());
+  await boss.check('text=Friday, October 16'); await boss.check('text=Friday, October 23'); await boss.check('text=Friday, November 6');
+  await boss.locator('.modal button:has-text("Add 3 games")').dblclick(); await see(boss, '3 games added');
+  assert.deepEqual(await datesOf('friday'), ['2026-10-16 22:00', '2026-10-23 22:00', '2026-11-06 22:00']); ok('only the chosen weeks are added, at 10 PM on both sides of the clock change');
+  assert.equal(await boss.locator('[data-next=friday]').count(), 0);
+  await goto(boss, '#/'); await boss.locator('text=Add games').waitFor({ state: 'detached' }); await see(boss, 'Upcoming'); ok('with enough games left there is no reminder');
+  sql(`insert into games (category_id, kickoff_at, ends_at, location, price_cents, max_players, opens_at, closes_at, drop_deadline_at, is_test)
+       select 'friday', '2026-10-09T22:00-05', '2027-12-01', 'x', 0, 18, '2026-10-01', '2027-12-01', '2027-12-01', true;
+       update games set cancelled_at = '2026-10-11' where kickoff_at::date = '2026-11-07'`);
+  await boss.reload(); await see(boss, 'Only 2 Friday games left'); await goto(boss, '#/admin/games'); await see(boss, 'Only 2 games left'); await screen(boss, 'games-low');
+  await boss.click('text=Add the next 8 Fridays'); await see(boss, 'Friday, November 13'); await see(boss, 'Friday, January 1');
+  assert.equal(await boss.locator('.weeks >> text=/October|November 6/').count(), 0); await boss.keyboard.press('Escape');
+  ok('a test game and a cancelled one don’t count, and weeks left out before aren’t offered again');
+  sql('delete from games');
+
+  await goto(boss, '#/'); await goto(boss, '#/admin/games');
   await boss.click('#add-weekly');
   await boss.fill('input[name=first]', '2026-10-16'); await boss.fill('input[name=last]', '2026-10-30');
   await screen(boss, 'add-games');

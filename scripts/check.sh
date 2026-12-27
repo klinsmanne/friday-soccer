@@ -7,6 +7,7 @@ bash scripts/local-db.sh
 bash tests/run.sh
 node --import ./tests/cf-stub.mjs tests/server_test.mjs
 bash tests/security.sh
+bash tests/attacks.sh
 bash tests/simulate.sh
 if node -e "require('playwright')" 2>/dev/null; then
   bash tests/browser.sh

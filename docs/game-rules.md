@@ -31,6 +31,11 @@ All times are US Central. Only the owner changes a rule; when one changes, updat
   counted from when sign-ups open. An unpaid spot goes to the waitlist and the organizer is told.
 - When an organizer changes a game's place or time, everyone on the list is told.
 
+## Ideas for the app
+- Approved members can send an idea of up to 500 characters, five a day. Organizers see it with the sender's name and can delete it.
+- Other players don't see it in the app, and nobody is messaged about it. Organizers may share an idea without the sender's name.
+- It goes when the sender's account is deleted.
+
 ## Man of the Match
 - After a game, everyone who played can vote for anyone else who played. Votes can change until Monday 10:00 AM.
   A reminder goes out about 24 hours before voting closes.

@@ -216,6 +216,23 @@ try {
   await goto(player, '#/motm'); await see(player, 'Most wins'); await screen(player, 'motm');
   await goto(boss, '#/admin/history'); await see(boss, 'Past games'); await screen(boss, 'admin-history');
 
+  // Ideas for the app
+  await goto(player, '#/'); await player.click('text=Got an idea for the app?');
+  await player.fill('#it', 'Show the weather for Friday');
+  await player.route('**/rpc/send_idea', (r) => r.abort('internetdisconnected'));
+  await player.click('text=Send idea'); await see(player, "Couldn't connect");
+  assert.equal(await player.inputValue('#it'), 'Show the weather for Friday'); await player.unroute('**/rpc/send_idea');
+  await player.click('text=Send idea'); await see(player, 'Idea sent'); await screen(player, 'ideas');
+  assert.equal(await player.inputValue('#it'), ''); assert.equal(await player.locator('text=Ideas from players').count(), 0);
+  ok('a player sends an idea, and bad signal doesn’t lose what they typed');
+  await boss.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await goto(boss, '#/ideas'); await see(boss, 'Show the weather for Friday'); await screen(boss, 'ideas-organizer');
+  await boss.click('#copy-ideas'); await see(boss, 'Copied');
+  const copied = await boss.evaluate(() => navigator.clipboard.readText());
+  assert.ok(copied.includes('- Player 1: "Show the weather for Friday"') && !copied.includes('Sam'));
+  await boss.click('[data-idea]'); await boss.click('.modal button:has-text("Delete")'); await see(boss, 'Nothing yet');
+  ok('the organizer reads, copies and deletes ideas');
+
   // A first load that fails late must not cover the page they moved on to
   await player.evaluate(() => localStorage.removeItem('fs_home'));
   let stalled = true;

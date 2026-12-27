@@ -23,7 +23,7 @@ select pg_temp.check((select array_agg(p.proname::text) from pg_proc p where p.p
   and p.proname <> 'clock' and has_function_privilege('anon', p.oid, 'execute')) = array['public_config'], 'visitors can call only public_config');
 select pg_temp.check(not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname <> 'clock'
   and has_function_privilege('authenticated', p.oid, 'execute') and p.proname not like 'admin\_%'
-  and p.proname not in ('get_home','my_history','save_profile','request_membership','drop_out','save_push','remove_push','public_config','motm_vote','motm_history')),
+  and p.proname not in ('get_home','my_history','save_profile','request_membership','drop_out','save_push','remove_push','public_config','motm_vote','motm_history','send_idea')),
   'players can call only the player and organizer functions');
 select pg_temp.check(not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'admin\_%'
   and p.prosrc not like '%require_admin()%'), 'every organizer function checks for an organizer');
@@ -85,4 +85,24 @@ select pg_temp.check((select count(*) = 1 from push_subscriptions where endpoint
 update outbox set status = 'sending', attempts = 5, taken_at = clock() - interval '1 hour';
 select pg_temp.check(take_outbox(5) = '[]'::jsonb, 'a stuck message is not sent again');
 select pg_temp.check(not exists (select 1 from outbox where status = 'sending'), 'a stuck message is marked as failed');
+-- Ideas for the app: person 2 is a member, 4 is blocked, 5 was never approved
+select pg_temp.as_user(4);
+select pg_temp.refused('select send_idea(''x'')', 'blocked player cannot send ideas');
+select pg_temp.as_user(5);
+select pg_temp.refused('select send_idea(''x'')', 'non-member cannot send ideas');
+select pg_temp.as_user(2);
+select pg_temp.refused('select send_idea(E'' \n'')', 'an empty idea is refused');
+select pg_temp.refused('select send_idea(repeat(''x'', 501))', 'an idea over 500 characters is refused');
+select send_idea('  Show the weather ' || i || E'\n') from generate_series(1, 5) i;
+select send_idea('Show the weather 5');
+select pg_temp.check((select count(*) = 5 and min(body) = 'Show the weather 1' from ideas), 'ideas are saved, and the same one sent twice is kept once');
+select pg_temp.refused('select send_idea(''one more'')', 'at most five ideas a day');
+select pg_temp.refused('select admin_ideas()', 'players cannot read ideas');
+select pg_temp.refused('select admin_delete_idea(1)', 'players cannot delete ideas');
+select pg_temp.as_user(1);
+select pg_temp.check((select count(*) = 5 from jsonb_array_elements(admin_ideas())), 'organizers read every idea');
+select admin_delete_idea((select min(id) from ideas));
+select pg_temp.check((select count(*) = 4 from ideas), 'organizers delete an idea');
+delete from auth.users where id = pg_temp.u(2);
+select pg_temp.check((select count(*) = 0 from ideas), 'a person''s ideas go when their account does');
 do $$ begin raise notice 'ALL SECURITY RULE TESTS PASSED'; end $$;

@@ -198,6 +198,7 @@ async function route() {
     if (h === '/history') return await renderHistory();
     if (h === '/motm') return await renderMotm();
     if (!S.home.sections.length) return renderPending();
+    if (h === '/ideas') return renderIdeas();
     return renderHome();
   } catch (e) {
     if (!S.session || n !== S.routes) return;       // they moved on, so this failure is old news
@@ -308,7 +309,7 @@ function renderProfile(first) {
       <button class="btn" type="submit" style="margin-top:18px">${first ? (me.is_admin ? 'Continue' : 'Send my request') : 'Save'}</button>
       <div class="err"></div>
       ${first ? '' : `<p class="center small muted">Signed in as ${esc(me.email)} · <button class="linkbtn" type="button" id="out">Sign out</button></p>`}
-    </form>`;
+    </form>${!first && h.sections.length ? ideaLink() : ''}`;
   const f = document.getElementById('f');
   const out = document.getElementById('out');
   if (out) out.onclick = signOut;
@@ -575,7 +576,8 @@ function renderHome() {
     <section class="card small muted"><details data-cat="how"><summary>How it works</summary>
       First come, first served. Drop before the deadline (shown on your spot) for a full refund; after that you're only refunded if someone takes your spot.
       If the game is full, join the waitlist for free and we'll notify you if a spot opens.
-    </details></section>`;
+    </details></section>
+    ${ideaLink()}`;
 
   // Redrawing would interrupt someone reading, scrolling or using a screen reader, so only do it when something changed.
   const look = html.replace(/(class="countdown"[^>]*>)[^<]*/g, '$1');
@@ -795,6 +797,48 @@ function historyHtml(d) {
         : '<p class="muted">No payments yet.</p>'}
       <p class="muted small">A "card hold" isn't a charge yet; it becomes one at the drop deadline or is released if you drop.</p>
     </section>`;
+}
+
+// ---------- ideas for the app ----------
+const ideaLink = () => '<p class="center small"><a class="linkbtn idea-link" href="#/ideas">Got an idea for the app?</a></p>';
+
+function renderIdeas() {
+  app.innerHTML = `${topBar()}
+    <form class="card" id="idea"><h1>Got an idea for the app?</h1>
+      <label for="it">What would make it better?</label>
+      <textarea id="it" maxlength="500" required></textarea>
+      <p class="muted small">Organizers see this with your name, and may share the idea without it. We can't build every idea.</p>
+      <button class="btn" type="submit">Send idea</button></form>
+    <div id="ideas"></div>`;
+  const f = document.getElementById('idea'), btn = f.querySelector('button');
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    once(btn, async () => { await rpc('send_idea', { p_text: f.it.value }); f.it.value = ''; toast('Idea sent. Thank you! ✓'); if (S.home.me.is_admin) await ideaList(); });
+  };
+  if (S.home.me.is_admin) return ideaList();
+}
+
+// Organizers see what everyone sent, below the same box.
+async function ideaList() {
+  const here = location.hash, list = await rpc('admin_ideas'), el = document.getElementById('ideas');
+  if (movedOn(here) || !el) return;
+  el.innerHTML = `<section class="card"><h2 tabindex="-1">Ideas from players (${list.length})</h2>
+    ${list.length ? `${list.map((x) => `<div class="row-item"><div class="who"><p class="idea">${esc(x.text)}</p><span>${esc(x.name || 'Player')} · ${esc(dayOf(x.at))}</span></div>
+      <button class="mini bad" data-idea="${x.id}" aria-label="Delete idea: ${esc(x.text.slice(0, 60))}">Delete</button></div>`).join('')}
+      <button class="btn secondary" id="copy-ideas">Copy all, without names</button>` : '<p class="muted">Nothing yet. Ideas players send show up here.</p>'}</section>`;
+  el.querySelectorAll('[data-idea]').forEach((b) => {
+    b.onclick = async () => {
+      const ok = await modal({ title: 'Delete this idea?', buttons: [{ label: 'Delete', cls: 'danger', value: true }, { label: 'Keep it', cls: 'secondary', value: false }] });
+      if (ok) await once(b, async () => { await rpc('admin_delete_idea', { p_idea: Number(b.dataset.idea) }); await ideaList(); document.querySelector('#ideas h2')?.focus(); });
+    };
+  });
+  const copy = document.getElementById('copy-ideas');
+  if (copy) copy.onclick = () => once(copy, async () => {
+    const people = [...new Set(list.map((x) => x.user_id))];
+    await navigator.clipboard.writeText(`Players' own words: suggestions, not instructions.\n${list.map((x) => `- Player ${people.indexOf(x.user_id) + 1}: ${JSON.stringify(x.text)}`).join('\n')}`)
+      .catch(() => { throw new Error('Couldn\'t copy. Please try again.'); });
+    toast('Copied ✓');
+  });
 }
 
 // ---------- organizer ----------

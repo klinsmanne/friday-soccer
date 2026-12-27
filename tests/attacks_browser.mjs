@@ -16,6 +16,7 @@ await db.sql(`select make_game('friday', '2026-10-09'), make_game('friday', '202
 await db.sql(`update games set cancelled_at = clock(), cancel_reason = '<img src=x onerror=window.PWN=1>' where kickoff_at > '2026-10-20'`);
 await db.sql(`update games set motm_state = 'closed' where kickoff_at < '2026-10-12'`);
 await db.sql(`insert into motm_winners (game_id, user_id, votes) select g.id, p.id, 1 from games g, profiles p where g.motm_state = 'closed' and p.email = 'p2@example.com'`);
+await db.sql(`insert into ideas (user_id, body) select id, '<img src=x onerror=window.PWN=1>' from profiles where email = 'p2@example.com'`);
 db.close();
 
 const server = spawn('node', ['tests/devserver.mjs', DB, PORT], { env: { ...process.env, FAKE_NOW: now }, stdio: 'ignore' });
@@ -38,7 +39,7 @@ await page.fill('#email', 'organizer@example.com'); await page.click('text=Send 
 await page.fill('#code', '123456'); await page.click('button:has-text("Sign in")');
 await page.waitForSelector('#tabbar a'); await clean('home');
 assert.ok((await page.innerText('#app')).includes('onerror')); // the attack text is there, shown as plain text
-for (const h of ['/admin/games', '/admin/game/1', '/admin/members', '/admin/message', '/admin/settings', '/admin/history', '/motm', '/history', '/profile']) {
+for (const h of ['/admin/games', '/admin/game/1', '/admin/members', '/admin/message', '/admin/settings', '/admin/history', '/motm', '/history', '/profile', '/ideas']) {
   await page.evaluate((x) => { location.hash = '#' + x; }, h);
   await page.waitForTimeout(300); await page.waitForFunction(() => !document.querySelector('.spinner'));
   await clean(h);

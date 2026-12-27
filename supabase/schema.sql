@@ -1532,17 +1532,20 @@ language sql stable security definer set search_path = public as $$
    where user_id = p_user and game_id = p_game and status in ('holding','offered') and pay_state = 'none' limit 1 $$;
 
 -- Deleting an account also deletes its sign-ups, so wait until its money is settled.
-create or replace function public.protect_unsettled() returns trigger
-language plpgsql security definer set search_path = public as $$
-begin
-  if exists (select 1 from registrations r where r.user_id = old.id
+create or replace function public.unsettled_reason(p_user uuid) returns text
+language sql stable security definer set search_path = public as $$
+  select case when exists (select 1 from registrations r where r.user_id = p_user
               and (r.pay_state in ('authorized','refund_pending') or r.late_drop_refund = 'pending' or refund_owed(r.id) > 0
                    or (r.status in ('holding','offered') and r.checkout_session_id is not null)
                    -- Until a day after a game it can still be cancelled, and then this money goes back.
                    or (r.pay_state = 'captured' and exists (select 1 from games g where g.id = r.game_id and g.ends_at > now() - interval '1 day'))
-                   or exists (select 1 from stripe_tasks t where t.registration_id = r.id and t.status <> 'done'))) then
-    raise exception 'This account still has a payment or refund in progress. Delete it once that is settled.';
-  end if;
+                   or exists (select 1 from stripe_tasks t where t.registration_id = r.id and t.status <> 'done')))
+    then 'This account still has a payment or refund in progress. Delete it once that is settled.' end $$;
+
+create or replace function public.protect_unsettled() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if unsettled_reason(old.id) is not null then raise exception '%', unsettled_reason(old.id); end if;
   return old;
 end $$;
 drop trigger if exists protect_unsettled on public.profiles;

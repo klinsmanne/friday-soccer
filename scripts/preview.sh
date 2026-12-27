@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PORT=${1:-8787}
-DB=preview
+DB=preview_$PORT
 bash scripts/local-db.sh
 export PGOPTIONS='-c client_min_messages=warning'
 PSQL="psql -h /tmp/pg -U postgres -X -q -v ON_ERROR_STOP=1"

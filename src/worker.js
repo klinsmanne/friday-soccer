@@ -3,6 +3,7 @@ import { connect } from 'cloudflare:sockets';
 import { rpc, getUser } from './supa.js';
 import { stripe, stripeMode, verifyWebhook } from './stripe.js';
 import { recordPaidSession } from './payments.js';
+import { calendarFile } from './calendar.js';
 import { runTick, getWebhookSecret, getVapid, siteUrl } from './tick.js';
 
 const json = (data, status = 200) =>
@@ -158,6 +159,12 @@ export default {
         };
         healthCache = { at: Date.now(), data };
         return json(data);
+      }
+      if (path === '/api/calendar') {
+        const file = calendarFile(url.searchParams, siteUrl(env) || url.origin);
+        if (!file) return json({ error: 'Not found' }, 404);
+        return new Response(file, { headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'X-Content-Type-Options': 'nosniff',
+          'Content-Disposition': 'inline; filename="midwest-fc-game.ics"', 'Cache-Control': 'no-store' } });
       }
       if (path === '/api/checkout' && request.method === 'POST') return await checkout(request, env);
       if (path === '/api/stripe-webhook' && request.method === 'POST') return await webhook(request, env, ctx);

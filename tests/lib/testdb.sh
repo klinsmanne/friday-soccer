@@ -8,6 +8,8 @@ make_test_db() {
   $PSQL -c "create database $DB"
   trap '$PSQL -c "drop database if exists $DB with (force)" >/dev/null' EXIT
   sed -E 's/\bnow\(\)/public.clock()/g' supabase/schema.sql > "$schema"
+  # Roles belong to the whole server, so test runs side by side take turns making them.
+  $PSQL -d postgres -c "begin; select pg_advisory_xact_lock(7301)" -c "$(sed -n '/^do \$\$ begin/,/^end \$\$;/p' tests/supabase_stub.sql)" -c "commit" >/dev/null
   if ! $PSQL -d "$DB" -v ON_ERROR_STOP=1 -f tests/supabase_stub.sql -f "$schema" >/dev/null 2>"$schema.log"; then
     grep -E 'ERROR|LINE' "$schema.log"; echo "FAILED: schema.sql did not load"; exit 1
   fi

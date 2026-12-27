@@ -69,7 +69,7 @@ export function makeReplyReader(read) {
 
 // Sends several messages over one connection. Returns [{ok, error}] in the same order.
 // `connectFn` is cloudflare:sockets' connect (passed in so this file can be tested elsewhere).
-export async function sendEmails(env, connectFn, messages) {
+export async function sendEmails(env, connectFn, messages, waitMs = 8000) {
   const results = messages.map(() => ({ ok: false, error: 'not sent' }));
   if (!messages.length) return results;
   if (!env.GMAIL_USER || !env.GMAIL_APP_PASSWORD) {
@@ -80,8 +80,16 @@ export async function sendEmails(env, connectFn, messages) {
   const socket = connectFn({ hostname: 'smtp.gmail.com', port: 465 }, { secureTransport: 'on' });
   const writer = socket.writable.getWriter();
   const reader = socket.readable.getReader();
-  const next = makeReplyReader(() => reader.read());
-  const send = (line) => writer.write(enc.encode(line + '\r\n'));
+  // Gmail normally answers within a second. If it goes quiet, stop, so the results so far are saved and nobody is emailed twice.
+  const inTime = async (work) => {
+    let timer;
+    const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('Email server stopped answering')), waitMs); });
+    try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
+  };
+  const reply = makeReplyReader(() => reader.read());
+  const next = () => inTime(reply());
+  const write = (text) => inTime(writer.write(enc.encode(text)));
+  const send = (line) => write(line + '\r\n');
   const expect = async (codes, step) => {
     const r = await next();
     if (!codes.includes(r.code)) throw new Error(`${step}: ${r.text}`);
@@ -105,7 +113,7 @@ export async function sendEmails(env, connectFn, messages) {
         continue;
       }
       await send('DATA'); await expect([354], 'DATA');
-      await writer.write(enc.encode(buildMessage({ from: user, fromName: 'Midwest FC', ...m }) + '\r\n.\r\n'));
+      await write(buildMessage({ from: user, fromName: 'Midwest FC', ...m }) + '\r\n.\r\n');
       const done = await next();
       if (done.code === 421) throw new Error(`send: ${done.text}`);      // Gmail is ending the connection
       // A refusal is about this one message, so the others still go out.
@@ -115,7 +123,7 @@ export async function sendEmails(env, connectFn, messages) {
   } catch (e) {
     for (const r of results) if (!r.ok && r.error === 'not sent') r.error = String(e.message || e);
   } finally {
-    try { await socket.close(); } catch {}
+    try { await inTime(socket.close()); } catch {}
   }
   return results;
 }

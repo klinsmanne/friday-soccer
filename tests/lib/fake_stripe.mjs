@@ -1,6 +1,6 @@
 // A pretend Stripe that behaves like the real one where it matters: idempotency keys replay the first answer
 // (even a failure) and refuse different details; paid pages can't be closed; money can only go back once.
-export function fakeStripe({ now, rand = Math.random, failRate = 0 }) {
+export function fakeStripe({ now, rand = Math.random, failRate = 0, refundsBounce = 0 }) {
   const sessions = new Map(), payments = new Map(), keys = new Map(), log = [];
   let n = 0;
   const S = { sessions, payments, log, failRate, onEvent: () => {} };
@@ -38,9 +38,14 @@ export function fakeStripe({ now, rand = Math.random, failRate = 0 }) {
     if (path === '/refunds') {
       const pi = payments.get(p.get('payment_intent'));
       if (pi.status !== 'succeeded') return err(400, 'Nothing to refund');
-      if (pi.refunded) return err(400, 'Charge has already been refunded.', 'charge_already_refunded');
+      if (pi.refunded || pi.bounced) return err(400, 'Charge has already been refunded.', 'charge_already_refunded');
       pi.refunded = pi.amount;
-      return { status: 200, body: { id: `re_${++n}`, amount: pi.amount } };
+      const re = { id: `re_${++n}`, amount: pi.amount, status: 'succeeded', payment_intent: pi.id };
+      if (rand() < refundsBounce) {   // days later the bank sends it back
+        pi.refunded = 0; pi.bounced = true;
+        S.onEvent('charge.refund.updated', { ...re, status: 'failed', failure_reason: 'expired_or_canceled_card' });
+      }
+      return { status: 200, body: re };
     }
     return err(404, `Unknown request ${method} ${path}`);
   }

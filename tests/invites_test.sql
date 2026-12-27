@@ -12,7 +12,7 @@ create function pg_temp.tok(p text) returns text language sql as $$ select token
 create function pg_temp.start(i int, p_token text) returns void language sql as
   $$ insert into auth.users (id, email, raw_user_meta_data) values (pg_temp.u(i), 'p' || i || '@example.com', jsonb_build_object('invite', p_token)) $$;
 
-create function pg_temp.redeem(ph text, tok text default null) returns jsonb language sql volatile as $$ select redeem_invite(ph, 'Sam', true, tok) $$;
+create function pg_temp.redeem(ph text, tok text default null) returns jsonb language sql volatile as $$ select redeem_invite(ph, 'Sam', true, tok, 2) $$;
 
 select pg_temp.at('2027-01-04 12:00');
 insert into auth.users (id, email) values (pg_temp.u(1), 'organizer@example.com');
@@ -55,7 +55,7 @@ select pg_temp.refused($$select pg_temp.start(7, t) from first$$, 'one link cann
 select pg_temp.as_user(2);
 select pg_temp.check(get_home()->'sections' = '[]'::jsonb and not (get_home()->'me'->>'in_club')::boolean and (get_home()->'me'->>'has_invite')::boolean,
   'an account that has not used its invitation sees no games');
-select pg_temp.refused($$select save_profile('Sam', null, true, array['friday'])$$, 'it cannot make a profile');
+select pg_temp.refused($$select save_profile('Sam', null, true, array['friday'], 2)$$, 'it cannot make a profile');
 select pg_temp.refused($$select request_membership('friday')$$, 'it cannot ask to join');
 select pg_temp.refused($$select admin_invite('312-555-0099', null, array['friday'])$$, 'it cannot invite people');
 select pg_temp.refused($$select admin_invite_cancel(1)$$, 'it cannot cancel invitations');
@@ -63,7 +63,7 @@ select pg_temp.refused($$select admin_invite_sent(1)$$, 'it cannot mark invitati
 
 -- Using the invitation
 select pg_temp.check(pg_temp.redeem('312 555 0199')->>'error' like '%isn''t the number%', 'the wrong number is refused');
-select pg_temp.check(redeem_invite('312 555 0002', 'S', true)->>'error' like '%full name%' and redeem_invite('312 555 0002', 'Sam', false)->>'error' like '%waiver%',
+select pg_temp.check(redeem_invite('312 555 0002', 'S', true, null, 2)->>'error' like '%full name%' and redeem_invite('312 555 0002', 'Sam', false, null, 2)->>'error' like '%waiver%',
   'name and waiver are needed before the invitation is used');
 select pg_temp.check((select wrong_tries = 1 and used_at is null from invites where phone = '+13125550002'), 'wrong numbers are counted');
 select pg_temp.check(pg_temp.redeem('+1 (312) 555-0002')->>'ok' = 'true', 'the right number gets in, using the link the account was started with');
@@ -77,10 +77,10 @@ select pg_temp.refused($$select admin_add(g, pg_temp.u(2)) from game$$, 'and can
 select pg_temp.as_user(2);
 select pg_temp.check((select count(*) = 1 from outbox where kind = 'invite_used' and user_id = pg_temp.u(1)), 'the organizer is told');
 select pg_temp.check(pg_temp.redeem('312 555 0002')->>'ok' = 'true' and (select count(*) = 1 from outbox where kind = 'invite_used'), 'a double tap is harmless');
-select pg_temp.check((save_profile('Sam Player', '(312) 555-0002', true, null)->>'ok') = 'true', 'the new member finishes their profile');
-select save_profile('slopez', '312 555 0777', true, null);
+select pg_temp.check((save_profile('Sam Player', '(312) 555-0002', true, null, 2)->>'ok') = 'true', 'the new member finishes their profile');
+select save_profile('slopez', '312 555 0777', true, null, 2);
 select pg_temp.check((select full_name = 'slopez' and phone = '+13125550002' from profiles where id = pg_temp.u(2)), 'players can change their name, but not the number they were invited with');
-select save_profile('Sam Player', '', true, null);
+select save_profile('Sam Player', '', true, null, 2);
 select pg_temp.as_user(1);
 select pg_temp.check((select x->'invited' = '{"name": "Sam", "phone": "+13125550002"}' and x->>'phone' = '+13125550002' from jsonb_array_elements(admin_members()->'people') x where x->>'name' = 'Sam Player'),
   'the organizer sees who that number was invited as');
@@ -120,8 +120,8 @@ select pg_temp.refused($$select admin_invite_cancel(id) from invites where phone
 
 select pg_temp.as_user(1); select admin_set_membership(pg_temp.u(3), 'friday', 'approved');
 select pg_temp.as_user(3);
-select pg_temp.refused($$select save_profile('P3', '(312) 555-0002', true, null)$$, 'nobody can save a number that belongs to another member');
-select pg_temp.check(save_profile('P3', '312 555 0003', true, null)->>'ok' = 'true' and save_profile('P3', '312 555 0003', true, null)->>'ok' = 'true', 'their own number is fine, twice over');
+select pg_temp.refused($$select save_profile('P3', '(312) 555-0002', true, null, 2)$$, 'nobody can save a number that belongs to another member');
+select pg_temp.check(save_profile('P3', '312 555 0003', true, null, 2)->>'ok' = 'true' and save_profile('P3', '312 555 0003', true, null, 2)->>'ok' = 'true', 'their own number is fine, twice over');
 select pg_temp.as_user(1);
 
 -- Members, removed members and blocked people
@@ -169,11 +169,11 @@ insert into memberships (user_id, category_id, status) values (pg_temp.u(10), 'f
 update profiles set full_name = 'Old Member', waiver_accepted_at = now() where id = pg_temp.u(10);
 select pg_temp.as_user(1); select admin_invite('312-555-0010', null, array['friday']);
 select pg_temp.as_user(10);
-select pg_temp.refused($$select save_profile('Old Member', '312-555-0010', true, null)$$, 'an invited number is kept for the person invited');
-select pg_temp.check(save_profile('Nick', '', true, null)->>'ok' = 'true', 'a member with no number can still change their name');
-select pg_temp.refused($$select save_profile('Nick', 'abc', true, null)$$, 'a bad phone number is not saved');
+select pg_temp.refused($$select save_profile('Old Member', '312-555-0010', true, null, 2)$$, 'an invited number is kept for the person invited');
+select pg_temp.check(save_profile('Nick', '', true, null, 2)->>'ok' = 'true', 'a member with no number can still change their name');
+select pg_temp.refused($$select save_profile('Nick', 'abc', true, null, 2)$$, 'a bad phone number is not saved');
 update profiles set phone = '312-555-2102 (cell)' where id = pg_temp.u(10);
-select pg_temp.check(save_profile('Nicky', '312-555-2102 (cell)', true, null)->>'ok' = 'true', 'so can one with an old number that isn''t valid');
+select pg_temp.check(save_profile('Nicky', '312-555-2102 (cell)', true, null, 2)->>'ok' = 'true', 'so can one with an old number that isn''t valid');
 update profiles set phone = '+13125550010' where id = pg_temp.u(10);
 select pg_temp.as_user(11);
 select pg_temp.check(pg_temp.redeem('312 555 0010', pg_temp.tok('+13125550010'))->>'error' like '%already has this number%' and not in_club(pg_temp.u(11)),
@@ -190,9 +190,9 @@ insert into auth.users (id, email, raw_user_meta_data) values (pg_temp.u(13), 'p
 select admin_invite('312-555-0013', E'Eve\nSmith', array['friday']);
 select pg_temp.check((select name = 'Eve Smith' from invites where phone = '+13125550013'), 'an invited name stays on one line');
 select pg_temp.as_user(13);
-select redeem_invite('312 555 0013', E' Eve\r\nBcc: x\u2028y\u202e ', true, pg_temp.tok('+13125550013'));
+select redeem_invite('312 555 0013', E' Eve\r\nBcc: x\u2028y\u202e ', true, pg_temp.tok('+13125550013'), 2);
 select pg_temp.check((select full_name = 'Eve Bcc: x y' from profiles where id = pg_temp.u(13)), 'line breaks in a new player''s name become spaces');
-select pg_temp.refused($$select save_profile(E'\n\t\n', '', true, null)$$, 'a name of only line breaks is not a name');
-select save_profile(E'Zoë\tO''Neil\n李', '', true, null);
+select pg_temp.refused($$select save_profile(E'\n\t\n', '', true, null, 2)$$, 'a name of only line breaks is not a name');
+select save_profile(E'Zoë\tO''Neil\n李', '', true, null, 2);
 select pg_temp.check((select full_name = 'Zoë O''Neil 李' from profiles where id = pg_temp.u(13)), 'and in a changed name, with accents and other scripts kept');
 do $$ begin raise notice 'ALL INVITATION TESTS PASSED'; end $$;

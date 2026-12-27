@@ -17,6 +17,16 @@ All times are US Central. Only the owner changes a rule; when one changes, updat
 - A member can ask to join the other group (Friday or Wednesday); an organizer approves that too.
 - Approval lets a member see and sign up for that group's games. Every priced game is still paid at sign-up.
 
+## Age, waiver and deleting someone
+- Players are 18 or older. Everyone confirms it in the waiver, with one tick, when they join.
+- The exact waiver text each person accepted is kept with the date. When the wording changes, everyone accepts it again
+  the next time they open the app, and can't sign up for a game until they have.
+- An organizer can delete a person for good. A paid spot in a coming game has to be removed first, and anyone still owed
+  money is locked out and deleted once it is settled and they have been told.
+- Payment records stay without the name. The waiver a deleted person accepted is kept for 3 years.
+- Sent messages are deleted after 90 days, and unused invitations 30 days after they run out.
+- `public/privacy.html` promises all of this to players. Change both together.
+
 ## A Friday game
 - 10:00 to 11:30 PM at Ackerman Soccer, 18 spots, $8.05.
 - Sign-ups open Monday 2:00 PM of game week and close 2 hours before kickoff (Friday 8:00 PM).

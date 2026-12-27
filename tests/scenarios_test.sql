@@ -24,7 +24,7 @@ set client_min_messages = notice;
 
 select pg_temp.at('2026-10-12 14:05');
 insert into auth.users (id, email, raw_user_meta_data) select pg_temp.u(i), case when i = 1 then 'organizer@example.com' else 'p' || i || '@example.com' end, auth.test_invited() from generate_series(1, 12) i;
-update profiles set full_name = 'Player ' || right(id::text, 2), waiver_accepted_at = now(), is_admin = (email = 'organizer@example.com');
+update profiles set full_name = 'Player ' || right(id::text, 2), waiver_accepted_at = now(), waiver_version = 2, is_admin = (email = 'organizer@example.com');
 insert into memberships (user_id, category_id, status) select id, 'friday', 'approved' from profiles where not is_admin;
 update categories set max_players = 4 where id = 'friday';
 create temp table t as select (make_game('friday', d::date)).id as id, d::date as d from generate_series('2026-10-16'::date, '2026-11-13', '7 days') d;

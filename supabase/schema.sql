@@ -684,6 +684,10 @@ begin
   if trim(coalesce(p_phone, '')) <> '' and norm_phone(p_phone) is null then
     raise exception 'Please check your mobile number.';
   end if;
+  if norm_phone(p_phone) is distinct from norm_phone(p.phone)
+     and exists (select 1 from profiles x where x.id <> p.id and norm_phone(x.phone) = norm_phone(p_phone) and (x.blocked or in_club(x.id))) then
+    raise exception 'We couldn''t save that number. Ask the organizer to set it for you.';
+  end if;
   update profiles
      set full_name = trim(p_full_name),
          -- Someone who joined by invitation keeps the invited number; an organizer can change it.
@@ -1787,7 +1791,9 @@ begin
   select * into p from profiles where id = p_user;
   if not found then raise exception 'Player not found.'; end if;
   if p.blocked then raise exception '% is blocked. Unblock them first.', coalesce(p.full_name, p.email); end if;
-  if not in_club(p.id) then raise exception '% isn''t a member. Approve them first.', coalesce(p.full_name, p.email); end if;
+  if not is_member(p.id, g.category_id) then
+    raise exception '% isn''t approved for %. Approve them first.', coalesce(p.full_name, p.email), cat_name(g.category_id);
+  end if;
   if exists (select 1 from registrations where game_id = g.id and user_id = p_user
               and status in ('holding','confirmed','waitlisted','offered')) then
     raise exception '% is already on the list. Remove them first.', coalesce(p.full_name, p.email);

@@ -85,7 +85,7 @@ try {
 
   await goto(boss, '#/'); await boss.reload(); await see(boss, '1 membership request');
   await goto(boss, '#/admin/members');
-  await see(boss, '✓ Invited number'); await see(boss, '(312) 555-0142');
+  await see(boss, '✓ Typed the invited number'); await see(boss, '(312) 555-0142');
   await screen(boss, 'members');
   await boss.click('button:has-text("Approve")');
   await see(boss, 'No requests waiting'); ok('the organizer sees the number, checks it is the one they invited, and approves');

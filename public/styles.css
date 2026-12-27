@@ -236,6 +236,7 @@ ol.leaders .nm { flex: 1; }
 
 /* Invitations */
 .row-item .who span.wrap { white-space: normal; }
+.row-item .who span.wrap .tag { white-space: normal; border-radius: 10px; }
 .row-item .who span.wrap b { display: inline; white-space: normal; }
 .row-item .who .phone { display: inline-block; padding: 4px 0; font-size: 17px; font-weight: 700; color: var(--pitch-2); }
 .stack-mini { display: grid; gap: 8px; }

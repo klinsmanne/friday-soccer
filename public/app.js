@@ -864,7 +864,7 @@ async function adminMembers(shell) {
         <div class="who"><b>${esc(r.p.name || '(no name yet)')}</b>
           ${r.p.phone ? `<a class="phone" href="tel:${esc(r.p.phone)}">${esc(showPhone(r.p.phone))}</a>` : ''}
           <span class="wrap">${!r.p.invited ? 'Joined before invitations' : r.p.invited.phone === r.p.phone
-            ? `<span class="tag">✓ Invited number</span>${r.p.invited.name ? ` as <b>${esc(r.p.invited.name)}</b>` : ''}`
+            ? `<span class="tag">✓ Typed the invited number</span>${r.p.invited.name ? ` as <b>${esc(r.p.invited.name)}</b>` : ''}`
             : `<span class="tag bad">Different number</span> You invited <b>${esc(showPhone(r.p.invited.phone))}</b>${r.p.invited.name ? ` as <b>${esc(r.p.invited.name)}</b>` : ''}`}</span>
           <span>${esc(r.p.email)}</span>
           <span class="wrap">Wants to join <b>${r.cids.map((c) => esc(catName[c])).join(' and ')}</b> · ${esc(dayOf(r.at))}</span></div>

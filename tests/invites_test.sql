@@ -68,6 +68,9 @@ select pg_temp.check((select count(*) = 2 from memberships where user_id = pg_te
 select pg_temp.check(get_home()->'sections' = '[]'::jsonb, 'until approved they see no games');
 select pg_temp.check(claim_spot(pg_temp.u(2), g)->>'error' is not null, 'and cannot sign up or pay for one') from game;
 select pg_temp.refused('select motm_history()', 'or see any names');
+select pg_temp.as_user(1);
+select pg_temp.refused($$select admin_add(g, pg_temp.u(2)) from game$$, 'and cannot be given a spot they could not see');
+select pg_temp.as_user(2);
 select pg_temp.check((select count(*) = 1 from outbox where kind = 'invite_used' and user_id = pg_temp.u(1)), 'the organizer is told');
 select pg_temp.check(redeem_invite('312 555 0002')->>'ok' = 'true' and (select count(*) = 1 from outbox where kind = 'invite_used'), 'a double tap is harmless');
 select pg_temp.check((save_profile('Sam Player', '(312) 555-0002', true, null)->>'ok') = 'true', 'the new member finishes their profile');
@@ -109,6 +112,12 @@ select pg_temp.as_user(4);
 select pg_temp.check(redeem_invite('312 555 0004', t)->>'state' = 'unknown', 'a cancelled invitation stops working') from third;
 select pg_temp.as_user(1);
 select pg_temp.refused($$select admin_invite_cancel(id) from invites where phone = '+13125550002'$$, 'a used invitation cannot be cancelled');
+
+select pg_temp.as_user(1); select admin_set_membership(pg_temp.u(3), 'friday', 'approved');
+select pg_temp.as_user(3);
+select pg_temp.refused($$select save_profile('P3', '(312) 555-0002', true, null)$$, 'nobody can save a number that belongs to another member');
+select pg_temp.check(save_profile('P3', '312 555 0003', true, null)->>'ok' = 'true' and save_profile('P3', '312 555 0003', true, null)->>'ok' = 'true', 'their own number is fine, twice over');
+select pg_temp.as_user(1);
 
 -- Members, removed members and blocked people
 select pg_temp.refused($$select admin_invite('312-555-0002', null, array['friday'])$$, 'a member''s number cannot be invited again');

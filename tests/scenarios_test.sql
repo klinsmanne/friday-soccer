@@ -214,6 +214,24 @@ select payment_completed(null, (pg_temp.reg(9)).id, 'pi_x9', 805, true);
 select pg_temp.check((pg_temp.reg(2)).pay_state = 'refund_pending', 'an organizer filling the spot after sign-ups close refunds the late drop');
 rollback;
 
+-- 12b. Two late drops, both spots filled, and the second one is paid first
+begin;
+update registrations set stripe_check_at = public.clock() - interval '2 days' where id = (pg_temp.reg(2)).id;
+select payment_completed(null, (pg_temp.reg(6)).id, 'pi_x6', 805, false);
+select pg_temp.pay(i, pg_temp.n()) from generate_series(7, 8) i;
+select claim_spot(pg_temp.u(i), pg_temp.n()) from generate_series(9, 10) i;
+select pg_temp.at('2026-11-12 20:00'); select tick_db(); select pg_temp.done('capture', 'captured');
+select pg_temp.at('2026-11-12 20:10'); select pg_temp.as_user(6); select drop_out(pg_temp.n());
+select pg_temp.at('2026-11-12 20:20'); select pg_temp.as_user(7); select drop_out(pg_temp.n());
+select payment_completed(null, (pg_temp.reg(10)).id, 'pi_w2', 805, true); select payment_completed(null, (pg_temp.reg(9)).id, 'pi_w1', 805, true);
+select pg_temp.check((select count(*) = 2 from registrations where id in ((pg_temp.reg(6)).id, (pg_temp.reg(7)).id) and pay_state = 'refund_pending'), 'two late drops are both refunded, whichever spot is paid first');
+-- a second check with Stripe starts fresh for someone asked to pay again
+update registrations set pay_state = 'authorized' where id = (pg_temp.reg(2)).id;
+select enqueue_task((pg_temp.reg(2)).id, 'capture', 'x'); select pg_temp.done('capture', 'nothing');
+select attach_checkout((pg_temp.reg(2)).id, 'cs_again', 'u');
+select pg_temp.at('2026-11-13 19:59'); select pg_temp.check(expiring_sessions() ? 'cs_again', 'Stripe is asked again about someone who was asked to pay again');
+rollback;
+
 -- 13. Refunds: never given up on, and noticed when they come back
 select pg_temp.as_user(2); select drop_out(pg_temp.n());
 create temp table rt as select id from stripe_tasks where registration_id = (pg_temp.reg(2)).id and kind = 'release_or_refund';

@@ -895,7 +895,8 @@ begin
        -- Only a sign-up that began after the drop can have taken that spot.
        and ended_at <= coalesce(r.offer_started_at, r.created_at)
        and r.reserved_by is distinct from 'card'   -- paying again for their own spot
-     order by ended_at, id limit 1 for update;
+     -- Latest first: someone offered an earlier spot can only be matched with an earlier drop, so leave those for them.
+     order by ended_at desc, id desc limit 1 for update;
     if found then
       update registrations set late_drop_refund = 'refunded' where id = d.id;
       perform give_money_back(d, 'spot was filled');
@@ -1469,7 +1470,8 @@ begin
     if r.status = 'confirmed' and game_phase(g) in ('open','closed') then
       -- Keep their spot for a while and ask them to pay again.
       update registrations set status = 'offered', reserved_by = 'card', pay_state = 'none', payment_intent_id = null, paid_at = null,
-             checkout_session_id = null, checkout_url = null, offer_started_at = now(), offer_expires_at = reserve_deadline(g), offer_reminded = false
+             checkout_session_id = null, checkout_url = null, offer_started_at = now(), offer_expires_at = reserve_deadline(g), offer_reminded = false,
+             stripe_check_at = null
        where id = r.id returning * into r;
       perform notify(r.user_id, 'pay_again', 'Please pay again to keep your spot',
         'The hold on your card for ' || cat_name(g.category_id) || ' on ' || fmt_day(g.kickoff_at) ||

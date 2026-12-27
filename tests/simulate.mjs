@@ -14,7 +14,7 @@ const { runTick } = await import('../src/tick.js');
 // The server logs every Stripe failure we cause on purpose; keep only the ones we didn't.
 const say = console.error;
 console.error = (...a) => { if (!/Stripe had a problem/.test(a.join(' '))) say(...a.map((x) => String(x).slice(0, 900))); };
-let clock = 0, stripe, rand;
+let clock = 0, stripe, rand, busy = false;
 const realNow = Date.now;
 Date.now = () => clock;
 const env = { SUPABASE_URL: 'https://db.test', SUPABASE_ANON_KEY: 'pk', SUPABASE_SERVICE_KEY: 'sb_secret_x', STRIPE_SECRET_KEY: 'sk_test_x', SITE_URL: 'https://soccer.test' };
@@ -26,6 +26,9 @@ globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url), reply = (status, body) => new Response(JSON.stringify(body), { status });
   if (u.hostname === 'api.stripe.com') { const r = stripe.handle(init.method || 'GET', u.pathname.replace('/v1', ''), init); return reply(r.status, r.body); }
   if (u.pathname === '/auth/v1/user') return reply(200, { id: JSON.parse(Buffer.from(init.headers.Authorization.split('.')[1], 'base64url')).sub });
+  // Now and then the server can't get through to find out which holds ran out. Only in busy hours: the quiet ones skip
+  // ahead by an hour or more, and a spot is kept for 45 minutes without an answer.
+  if (u.pathname.endsWith('/expiring_sessions') && busy && rand() < 0.1) return reply(500, { message: 'Stripe had a problem' });
   try { return reply(200, await db.call(u.pathname.split('/').pop(), JSON.parse(init.body || '{}'))); }
   catch (e) { return reply(400, { message: e.message }); }
 };
@@ -76,7 +79,7 @@ async function week(seed) {
   const end = Date.parse('2026-10-17T04:20:00Z');                          // Friday 11:20 PM
   while (clock < end) {
     // Days are quiet; the hours around opening, the deadline and closing are busy.
-    const busy = [['10-12T19', 2], ['10-16T00', 2.5], ['10-16T23', 2.5]].some(([d, h]) => { const a = Date.parse(`2026-${d}:00:00Z`); return clock >= a && clock < a + h * 36e5; });
+    busy = [['10-12T19', 2], ['10-16T00', 2.5], ['10-16T23', 2.5]].some(([d, h]) => { const a = Date.parse(`2026-${d}:00:00Z`); return clock >= a && clock < a + h * 36e5; });
     await setTime(clock + (busy ? 1 + rand() * 4 : 60 + rand() * 120) * 60e3);
     await flush(); await tick();
     // The real job runs every minute, so it soon asks again if Stripe didn't answer about a hold that ran out.
@@ -100,6 +103,7 @@ async function week(seed) {
     assert.ok(n <= 6, `seed ${seed}: ${n} spots taken in a 6-spot game`);
   }
 
+  busy = false;
   // Stripe recovers and everything still queued gets done.
   stripe.failRate = 0;
   for (let k = 0; k < 40; k++) { await setTime(clock + 20 * 60e3); await flush(); await tick(); }
@@ -110,13 +114,14 @@ async function week(seed) {
   const wronged = await db.rows(`select r.id from registrations r join stripe_tasks t on t.registration_id = r.id where r.status = 'expired' and t.reason = 'late payment'`);
   assert.deepEqual(wronged, [], `seed ${seed}: someone paid while their spot was held, and lost it`);
   const ledger = Object.fromEntries((await db.rows(`select registration_id id, sum(case when kind in ('charged','captured','refund_failed') then amount_cents when kind = 'refunded' then -amount_cents else 0 end) net from payment_events group by 1`)).map((x) => [x.id, x.net]));
+  const [{ cancelled }] = await db.rows('select cancelled_at is not null cancelled from games');
   const byPi = new Map(regs.filter((r) => r.pi).map((r) => [r.pi, r]));
   const net = {};
   for (const ses of stripe.sessions.values()) if (ses.payment_intent) {
     const pi = stripe.payments.get(ses.payment_intent), r = byPi.get(pi.id), regId = Number(ses.metadata.registration_id);
     const where = `seed ${seed}, sign-up ${regId}, ${pi.id}: ${JSON.stringify(r)} ${JSON.stringify(pi)}`;
     assert.notEqual(pi.status, 'requires_capture', `card hold left hanging — ${where}`);
-    const shouldKeep = r && (r.status === 'confirmed' || r.ldr === 'forfeited' || (r.status === 'removed' && r.pay_state === 'captured'));
+    const shouldKeep = r && (r.status === 'confirmed' || r.ldr === 'forfeited' || (r.status === 'removed' && r.pay_state === 'captured' && !cancelled));
     assert.equal(stripe.kept(pi), shouldKeep || pi.bounced ? pi.amount : 0, `money in the wrong place — ${where}`);
     if (r) assert.equal(r.pay_state, pi.bounced ? 'refund_failed' : shouldKeep ? 'captured' : pi.status === 'canceled' ? 'released' : 'refunded', `records disagree with Stripe — ${where}`);
     net[regId] = (net[regId] || 0) + stripe.kept(pi);

@@ -194,6 +194,7 @@ function fakeSmtp(script) {
     if (u.endsWith('/checkout/sessions/cs_1')) return j({ id: 'cs_1', status: 'complete', payment_intent: 'pi_1', metadata: { registration_id: '42' } });
     if (u.endsWith('/payment_intents/pi_1')) return j({ id: 'pi_1', status: 'requires_capture', amount: 805 });
     if (u.endsWith('/payment_intents/pi_2')) return j({ id: 'pi_2', status: 'succeeded', amount: 805 });
+    if (u.endsWith('/webhook_endpoints/we_1') && /refund\.failed/.test(decodeURIComponent(init.body))) return j({ error: { message: 'Invalid enabled_events' } }, 400);
     if (u.endsWith('/refunds')) return j({ id: 're_1', status: 'failed', amount: 805, failure_reason: 'unknown' });
     return j({});
   };
@@ -207,7 +208,8 @@ function fakeSmtp(script) {
   assert.equal(noone.status, 401); ok('…only for someone signed in');
 
   await ensureSetup(env);
-  assert.match(called('POST /v1/webhook_endpoints/we_1')[0], /charge\.refund\.updated/);
+  assert.match(called('POST /v1/webhook_endpoints/we_1')[0], /refund\.failed/);
+  assert.match(called('POST /v1/webhook_endpoints/we_1')[1], /charge\.refund\.updated/); // this Stripe doesn't know refund.failed
   assert.equal(JSON.parse(called('set_secret')[0].p_value).secret, 'whsec_t');
   ok('Stripe is asked to tell us about returned refunds, and its signing secret is kept');
 
@@ -220,6 +222,24 @@ function fakeSmtp(script) {
 
   await processTasks(env);
   assert.equal(called('task_done').at(-1).p_ok, false); ok('a refund Stripe refuses straight away is tried again, not marked as done');
+
+  // Stripe goes quiet, or refuses to close a page that can still be paid.
+  const { runTick } = await import('../src/tick.js');
+  const real = globalThis.fetch, setMode = (mode) => { globalThis.fetch = async (u, init = {}) => {
+    if (String(u).endsWith('/rpc/expiring_sessions')) return new Response('["cs_a","cs_b"]');
+    if (!/checkout\/sessions\/cs_[ab]/.test(String(u))) return real(u, init);
+    done.push(['asked', u]);
+    if (mode === 'silent') return new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)));
+    return init.method === 'POST' ? new Response('{"error":{"message":"no"}}', { status: 400 }) : new Response('{"id":"cs_a","status":"open"}');
+  }; };
+  const log = console.error; console.error = () => {};
+  const keepAlive = setTimeout(() => {}, 5000);
+  setMode('silent'); await runTick({ ...env, STRIPE_WAIT_MS: 20 }, () => {});
+  assert.equal(called('asked').length, 1); assert.deepEqual(called('tick_db').at(-1), { p_ask_first: true });
+  ok('a silent Stripe does not stop the every-minute job');
+  setMode('refuses'); await runTick(env, () => {});
+  console.error = log; clearTimeout(keepAlive);
+  assert.equal(called('session_closed').length, 0); ok('a page that can still be paid is not treated as closed');
 }
 
 console.log(`\n${passed} server checks passed`);

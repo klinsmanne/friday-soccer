@@ -21,10 +21,11 @@ RESULT=$($PSQL -t -A -c "select count(*) filter (where status='holding') || ' go
 if [ "$RESULT" = "18 got spots, 22 waitlisted" ]; then echo "ok - 40 simultaneous taps: exactly $RESULT"; else echo "FAILED race: $RESULT"; exit 1; fi
 
 # Two devices opening a new payment page for the same spot, over and over: no errors, and only the newest page stays open.
+NOW="set test.now = '2026-10-12 14:00:01 America/Chicago';"
 REG=$($PSQL -t -A -c "select id from registrations where status = 'holding' limit 1")
-$PSQL -c "select attach_checkout($REG, 'cs_first', 'u')" >/dev/null
+$PSQL -c "$NOW" -c "select attach_checkout($REG, 'cs_first', 'u')" >/dev/null
 for d in a b c d; do
-  (for i in $(seq 1 25); do echo "select attach_checkout($REG, 'cs_${d}_$i', 'u');"; done) | $PSQL -v ON_ERROR_STOP=1 >/dev/null 2>&1 &
+  (echo "$NOW"; for i in $(seq 1 25); do echo "select attach_checkout($REG, 'cs_${d}_$i', 'u');"; done) | $PSQL -v ON_ERROR_STOP=1 >/dev/null 2>&1 &
   pids2+=($!)
 done
 for p in "${pids2[@]}"; do wait $p || { echo "FAILED race: payment pages got in each other's way"; exit 1; }; done

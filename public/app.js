@@ -657,9 +657,11 @@ async function adminGame(shell, gameId) {
   const waiting = regs.filter((r) => ['waitlisted', 'offered'].includes(r.status) && !r.reserved_by);
   const m = b.motm || {};
   const gone = regs.filter((r) => !['confirmed', 'holding', 'waitlisted', 'offered'].includes(r.status));
+  const paidBack = (r) => (r.refund_owed > 0 ? `<button class="mini" data-settle="${r.id}" data-name="${esc(r.name || r.email)}">Refund came back: paid?</button>` : '');
   const row = (r, i, movable) => `<div class="row-item">
       <div class="who"><b>${i + 1}. ${esc(r.name || r.email)} ${badgeHtml(r.badges)}</b><span>${r.status === 'offered' && r.reserved_by ? `Unpaid · due ${esc(whenOf(r.offer_expires_at))}` : esc(r.email) + (r.phone ? ' · ' + esc(r.phone) : '')}</span></div>
       ${r.status === 'holding' ? '<span class="tag warn">Paying…</span>' : r.status === 'offered' && r.reserved_by ? `<span class="tag warn">${r.reserved_by === 'motm' ? '🏆 Saved' : r.reserved_by === 'card' ? 'Paying again' : 'Saved'}</span>` : r.status === 'offered' ? '<span class="tag warn">Offered</span>' : payTag(r)}
+      ${paidBack(r)}
       ${movable ? `<button class="mini" data-move="up" data-id="${r.id}" aria-label="Move up">↑</button><button class="mini" data-move="down" data-id="${r.id}" aria-label="Move down">↓</button>` : ''}
       <button class="mini bad" data-remove="${r.id}" data-name="${esc(r.name || r.email)}" data-paid="${['authorized', 'captured'].includes(r.pay_state) ? 1 : 0}">✕</button>
     </div>`;
@@ -688,7 +690,7 @@ async function adminGame(shell, gameId) {
     ${gone.length ? `<section class="card"><details><summary>Dropped / removed (${gone.length})</summary>
       ${gone.map((r) => `<div class="row-item"><div class="who"><b>${esc(r.name || r.email)}</b><span>${esc(r.status)}${r.late_drop_refund ? ` · late drop, refund ${esc(r.late_drop_refund)}` : ''}</span></div>${payTag(r)}
         ${['authorized', 'captured'].includes(r.pay_state) ? `<button class="mini" data-refund="${r.id}" data-name="${esc(r.name || r.email)}">Refund</button>` : ''}
-        ${r.pay_state === 'refund_failed' ? `<button class="mini" data-settle="${r.id}" data-name="${esc(r.name || r.email)}">Paid back</button>` : ''}</div>`).join('')}
+        ${paidBack(r)}</div>`).join('')}
     </details></section>` : ''}
     ${!['cancelled', 'done'].includes(g.phase) ? `<section class="card"><h2>Change this game</h2>
       <p class="muted small">Everyone on the list is told if you change the place or time.</p>

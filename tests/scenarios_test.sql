@@ -168,6 +168,31 @@ select pg_temp.check((pg_temp.reg(4)).status = 'expired', '…but not for more t
 select pg_temp.check(health_report()->>'webhook_ok' = 'false', 'the status report shows that Stripe''s messages aren''t arriving');
 select webhook_seen(); select pg_temp.check(health_report()->>'webhook_ok' = 'true', '…and clears when one does');
 
+-- 11b. Nothing is released before Stripe was asked, and asking can't keep a spot for long
+begin;
+insert into registrations (game_id, user_id, status, hold_expires_at) select pg_temp.n(), pg_temp.u(i), 'holding', public.clock() + interval '1 minute' from generate_series(7, 8) i;
+select attach_checkout((pg_temp.reg(i)).id, 'cs_y' || i, 'u') from generate_series(7, 8) i;
+select pg_temp.at('2026-11-09 15:04'); select tick_db(true);
+select pg_temp.check((select count(*) = 2 from registrations where id in ((pg_temp.reg(7)).id, (pg_temp.reg(8)).id) and status = 'holding'), 'a hold that ran out is not released before Stripe was asked');
+select pg_temp.check(not attach_checkout((pg_temp.reg(7)).id, 'cs_y7b', 'u'), 'no new payment page once the time ran out');
+select expiring_sessions(); select checkout_expired('cs_y7'); select session_closed('cs_y8'); select tick_db(true);
+select pg_temp.check((select count(*) = 0 from registrations where id in ((pg_temp.reg(7)).id, (pg_temp.reg(8)).id) and status = 'holding'), 'both are released as soon as Stripe says the pages are closed');
+insert into registrations (game_id, user_id, status, offer_started_at, offer_expires_at) values (pg_temp.n(), pg_temp.u(9), 'offered', public.clock(), public.clock() + interval '1 minute');
+select attach_checkout((pg_temp.reg(9)).id, 'cs_z', 'u');
+select pg_temp.at('2026-11-09 15:06'); select expiring_sessions(); select checkout_expired('cs_z'); select tick_db(true);
+select pg_temp.check((pg_temp.reg(9)).status = 'expired', 'an offer goes to the next person even if Stripe''s message comes first');
+select payment_completed('cs_nobody', null, 'pi_nobody', 805, true); select payment_completed('cs_nobody', null, 'pi_nobody', 805, true);
+select pg_temp.check((select count(*) = 1 from outbox where body like '%pi_nobody%'), 'a payment nobody can place is reported once');
+rollback;
+
+-- 11c. Paid on an older page while a newer one is open
+begin;
+insert into registrations (game_id, user_id, status, hold_expires_at) values (pg_temp.n(), pg_temp.u(7), 'holding', public.clock() + interval '10 minutes');
+select attach_checkout((pg_temp.reg(7)).id, 'cs_o1', 'u'); select attach_checkout((pg_temp.reg(7)).id, 'cs_o2', 'u');
+select payment_completed('cs_o1', (pg_temp.reg(7)).id, 'pi_o1', 805, false);
+select pg_temp.check((pg_temp.reg(7)).status = 'confirmed' and exists (select 1 from stripe_tasks where kind = 'expire_session' and session_id = 'cs_o2'), 'paying on one page closes the other');
+rollback;
+
 -- 12. A late drop is refunded when someone fills the spot, even after sign-ups close, and only then
 begin;
 select payment_completed(null, (pg_temp.reg(6)).id, 'pi_x6', 805, false);
@@ -210,6 +235,27 @@ select pg_temp.done('release_or_refund', 'refunded');   -- an older refund of th
 begin; delete from auth.users where id = pg_temp.u(2); select pg_temp.check(true, 'a settled account can be deleted'); rollback;
 select pg_temp.as_user(5); select pg_temp.refused('select admin_retry_payments()', 'players can''t retry payments');
 select pg_temp.refused('select admin_refund(1)', 'players can''t refund'); select pg_temp.refused('select admin_settle_refund(1)', 'players can''t settle refunds');
+
+-- 13b. Work that is started over and over without finishing doesn't look healthy
+begin;
+update stripe_tasks set status = 'done'; select enqueue_task((pg_temp.reg(2)).id, 'release_or_refund', 'x');
+do $$ begin for i in 1..20 loop perform pg_temp.at((timestamp '2026-11-09 16:00' + i * interval '3 minutes')::text); perform take_tasks(8); end loop; end $$;
+select pg_temp.check((health_report()->>'waiting_payments')::int > 0 and (select count(*) = 1 from outbox where body like '%never finished%'), 'work that never finishes is reported');
+rollback;
+
+-- 13c. An extra payment whose refund comes back is still owed
+begin;
+select payment_completed(null, (pg_temp.reg(6)).id, 'pi_one', 805, true); select payment_completed(null, (pg_temp.reg(6)).id, 'pi_two', 805, true);
+select pg_temp.refused($$select refund_failed('re_two', 'pi_two', 'x')$$, 'a returned refund we haven''t recorded yet is asked for again');
+select task_done((select id from stripe_tasks where payment_intent_id = 'pi_two'), true, 'refunded', 805, 're_two', null);
+select refund_failed('re_two', 'pi_two', 'x');
+select pg_temp.check(refund_owed((pg_temp.reg(6)).id) = 805 and (pg_temp.reg(6)).pay_state = 'captured', 'the extra money is owed, and the spot stays paid');
+select pg_temp.as_user(1); select admin_settle_refund((pg_temp.reg(6)).id);
+select pg_temp.check(refund_owed((pg_temp.reg(6)).id) = 0, '…until the organizer pays it back');
+select pg_temp.refused('delete from auth.users where id = pg_temp.u(6)', 'someone paid up for a coming game can''t be deleted');
+select admin_remove((pg_temp.reg(6)).id, false); select admin_cancel_game(pg_temp.n(), 'rain');
+select pg_temp.check((pg_temp.reg(6)).pay_state = 'refund_pending', 'cancelling a game also refunds someone removed without a refund');
+rollback;
 
 -- 14. Refunding someone who already left the list
 select payment_completed(null, (pg_temp.reg(6)).id, 'pi_x6', 805, true);

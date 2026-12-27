@@ -166,6 +166,7 @@ create table if not exists public.stripe_tasks (
 alter table public.stripe_tasks add column if not exists payment_intent_id text;
 -- When to try next. Taking a task moves this ahead, so two runs at the same moment don't do the same work.
 alter table public.stripe_tasks add column if not exists next_try_at timestamptz not null default now();
+alter table public.stripe_tasks add column if not exists takes int not null default 0;
 create index if not exists stripe_tasks_pending on public.stripe_tasks (status, id);
 
 -- 'refund_failed': the player's bank sent the refund back, so the organizer has to pay them another way.
@@ -823,9 +824,11 @@ begin
   -- A newer payment page replaces the old one; close the old one so nobody can pay on both.
   insert into stripe_tasks (registration_id, kind, reason, session_id)
   select id, 'expire_session', 'replaced by a newer payment page', checkout_session_id from registrations
-   where id = p_reg and status in ('holding','offered') and pay_state = 'none' and checkout_session_id <> p_session;
-  update registrations set checkout_session_id = p_session, checkout_url = p_url, stripe_check_at = null
-   where id = p_reg and status in ('holding','offered') and pay_state = 'none';
+   where id = p_reg and status in ('holding','offered') and pay_state = 'none' and checkout_session_id <> p_session
+     and coalesce(hold_expires_at, offer_expires_at) >= now();
+  update registrations set checkout_session_id = p_session, checkout_url = p_url
+   where id = p_reg and status in ('holding','offered') and pay_state = 'none'
+     and coalesce(hold_expires_at, offer_expires_at) >= now();   -- time ran out: no new payment page
   return found;
 end $$;
 
@@ -836,7 +839,14 @@ declare r registrations; g games; d registrations;
 begin
   select * into r from registrations where checkout_session_id = p_session;
   if not found then select * into r from registrations where id = p_reg; end if;
-  if not found then return jsonb_build_object('result', 'unknown'); end if;
+  if not found then
+    -- Nobody to give a spot to, and no record to refund from: a person has to look.
+    if not exists (select 1 from outbox where kind = 'admin_alert' and body like '%' || p_pi || '%') then
+      perform notify_admins('admin_alert', 'A payment doesn''t match any sign-up',
+        fmt_money(p_amount) || ' was paid, but the app has no sign-up for it. Look up ' || p_pi || ' in Stripe and refund it there.');
+    end if;
+    return jsonb_build_object('result', 'unknown');
+  end if;
   select * into g from games where id = r.game_id for update;
   select * into r from registrations where id = r.id for update;
 
@@ -855,6 +865,10 @@ begin
   end if;
 
   if r.status in ('holding','offered') and r.pay_state = 'none' then
+    -- Paid on an older page: close the newer one, or find out that they paid there too.
+    if r.checkout_session_id <> p_session then
+      perform enqueue_task(r.id, 'expire_session', 'paid on another page', r.checkout_session_id);
+    end if;
     update registrations
        set status = 'confirmed', payment_intent_id = p_pi, amount_cents = p_amount,
            pay_state = case when p_captured then 'captured' else 'authorized' end,
@@ -912,10 +926,11 @@ begin
   select * into g from games where id = r.game_id for update;
   select * into r from registrations where id = r.id for update;
   if r.pay_state <> 'none' then return; end if;
-  if r.status = 'holding' then
+  -- An older page of theirs isn't closed yet and may have been paid, so the every-minute job releases the spot after that.
+  if r.status = 'holding' and not exists (select 1 from stripe_tasks where registration_id = r.id and kind = 'expire_session' and status = 'pending') then
     update registrations set status = 'expired', ended_at = now() where id = r.id;
     perform promote(g.id);
-  elsif r.status = 'offered' then
+  elsif r.status in ('holding','offered') then
     update registrations set checkout_session_id = null, checkout_url = null where id = r.id;
   end if;
 end $$;
@@ -980,7 +995,13 @@ end $$;
 -- server asks Stripe about its payment page. It calls expiring_sessions, asks, then calls session_closed for the unpaid
 -- ones. If Stripe can't be reached the spot is kept for up to 45 minutes.
 create or replace function public.being_checked(r public.registrations) returns boolean
-language sql stable as $$ select coalesce(r.stripe_check_at > now() - interval '45 minutes', false) $$;
+language sql stable security definer set search_path = public as $$
+  select (r.checkout_session_id is not null
+          or exists (select 1 from stripe_tasks t where t.registration_id = r.id and t.kind = 'expire_session' and t.status = 'pending'))
+     and case when r.stripe_check_at is not null then r.stripe_check_at > now() - interval '45 minutes'
+              -- Not asked yet. The server says when it will ask, so that nothing is released before it has.
+              else coalesce(current_setting('app.ask_first', true), '') = 'on'
+                   and coalesce(r.hold_expires_at, r.offer_expires_at) > now() - interval '45 minutes' end $$;
 
 create or replace function public.expiring_sessions(p_limit int default 5) returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -1316,10 +1337,13 @@ begin
                from games g where g.motm_state = 'open' and g.category_id = any(cats)));
 end $$;
 
-create or replace function public.tick_db() returns jsonb
+-- p_ask_first: the server asks Stripe about payment pages (expiring_sessions), so don't release a spot it hasn't asked about.
+drop function if exists public.tick_db();
+create or replace function public.tick_db(p_ask_first boolean default false) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare gid bigint; out jsonb := '[]'::jsonb; err text;
 begin
+  perform set_config('app.ask_first', case when p_ask_first then 'on' else '' end, true);
   for gid in select id from games
               where now() >= opens_at - interval '1 minute' and cancelled_at is null
                 and (ends_at > now() or not closed_processed
@@ -1350,7 +1374,8 @@ language sql stable security definer set search_path = public as $$
     'last_run_seconds', (select extract(epoch from now() - last_tick_at)::int from settings where id = 1),
     'last_run_ok', (select last_tick_error is null from settings where id = 1),
     'failed_payments', (select count(*) from stripe_tasks where status = 'failed' or (status = 'pending' and attempts >= 5)),
-    'waiting_payments', (select count(*) from stripe_tasks where status = 'pending' and next_try_at < now() - interval '30 minutes'),
+    'waiting_payments', (select count(*) from stripe_tasks where status = 'pending'
+                           and (next_try_at < now() - interval '30 minutes' or (attempts = 0 and created_at < now() - interval '30 minutes'))),
     -- A payment was recorded but Stripe's message about it never came: its messages aren't reaching us.
     'webhook_ok', not exists (select 1 from payment_events e, settings s where s.id = 1 and e.kind in ('authorized','charged')
                     and e.created_at between now() - interval '7 days' and now() - interval '15 minutes'
@@ -1361,19 +1386,26 @@ language sql stable security definer set search_path = public as $$
 
 -- Work for the server to do with Stripe.
 create or replace function public.take_tasks(p_limit int default 8) returns jsonb
-language sql security definer set search_path = public as $$
-  with due as (
+language plpgsql security definer set search_path = public as $$
+declare ids bigint[]; stuck stripe_tasks;
+begin
+  select array_agg(id) into ids from (
     select id from stripe_tasks where status = 'pending' and next_try_at <= now()
-     order by next_try_at, id limit p_limit for update skip locked),
-  taken as (
-    update stripe_tasks t set next_try_at = now() + interval '2 minutes' from due where t.id = due.id returning t.*)
-  select coalesce(jsonb_agg(jsonb_build_object(
+     order by next_try_at, id limit p_limit for update skip locked) x;
+  if ids is null then return '[]'::jsonb; end if;
+  update stripe_tasks set next_try_at = now() + interval '2 minutes', takes = takes + 1 where id = any(ids);
+  -- Started 10 times without ever finishing or failing: something stops the server each time.
+  for stuck in select * from stripe_tasks where id = any(ids) and takes = 10 and attempts = 0 loop
+    perform notify_admins('admin_alert', 'Payment problem needs a look',
+      'Payment work #' || stuck.id || ' has been started 10 times and never finished. The app keeps trying. Check that player''s payment in Stripe.');
+  end loop;
+  return (select coalesce(jsonb_agg(jsonb_build_object(
            'id', t.id, 'kind', t.kind, 'reason', t.reason, 'attempts', t.attempts,
            'session_id', coalesce(t.session_id, r.checkout_session_id),
            'payment_intent_id', coalesce(t.payment_intent_id, r.payment_intent_id), 'registration_id', r.id,
            'amount_cents', r.amount_cents, 'pay_state', r.pay_state) order by t.id), '[]'::jsonb)
-    from taken t
-    join registrations r on r.id = t.registration_id $$;
+    from stripe_tasks t join registrations r on r.id = t.registration_id where t.id = any(ids));
+end $$;
 
 -- p_result: 'released' | 'refunded' | 'captured' | 'expired' | 'nothing'
 create or replace function public.task_done(p_task bigint, p_ok boolean, p_result text, p_amount int, p_ref text, p_error text)
@@ -1456,13 +1488,20 @@ begin
   end if;
 end $$;
 
+-- Money still owed for a sign-up because its refund came back and the organizer hasn't marked it as paid back.
+create or replace function public.refund_owed(p_reg bigint) returns int
+language sql stable security definer set search_path = public as $$
+  select coalesce(sum(case when kind = 'refund_failed' then amount_cents else -amount_cents end), 0)::int from payment_events
+   where registration_id = p_reg and (kind = 'refund_failed' or (kind = 'refunded' and stripe_ref = 'paid back outside Stripe')) $$;
+
 -- Stripe says a refund came back (closed account, lost card…). The money is with the club again.
 create or replace function public.refund_failed(p_refund text, p_pi text, p_reason text) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare e payment_events; r registrations; who text;
 begin
   select * into e from payment_events where stripe_ref in (p_refund, p_pi) and kind = 'refunded' order by id limit 1;
-  if not found and exists (select 1 from registrations where payment_intent_id = p_pi and pay_state = 'refund_pending') then
+  if not found and exists (select 1 from stripe_tasks t join registrations x on x.id = t.registration_id
+                            where t.kind = 'release_or_refund' and t.status = 'pending' and coalesce(t.payment_intent_id, x.payment_intent_id) = p_pi) then
     raise exception 'refund not recorded yet';   -- Stripe sends its message again later
   end if;
   if e.id is null then return jsonb_build_object('result', 'unknown'); end if;
@@ -1495,7 +1534,10 @@ create or replace function public.protect_unsettled() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
   if exists (select 1 from registrations r where r.user_id = old.id
-              and (r.pay_state in ('authorized','refund_pending','refund_failed') or r.late_drop_refund = 'pending'
+              and (r.pay_state in ('authorized','refund_pending') or r.late_drop_refund = 'pending' or refund_owed(r.id) > 0
+                   or (r.status in ('holding','offered') and r.checkout_session_id is not null)
+                   -- Until a day after a game it can still be cancelled, and then this money goes back.
+                   or (r.pay_state = 'captured' and exists (select 1 from games g where g.id = r.game_id and g.ends_at > now() - interval '1 day'))
                    or exists (select 1 from stripe_tasks t where t.registration_id = r.id and t.status <> 'done'))) then
     raise exception 'This account still has a payment or refund in progress. Delete it once that is settled.';
   end if;
@@ -1617,7 +1659,7 @@ begin
         'user_id', pr.id, 'blocked', pr.blocked, 'badges', badges_of(pr.id), 'pay_state', r.pay_state, 'amount_cents', r.amount_cents,
         'sort_at', r.sort_at, 'created_at', r.created_at, 'paid_at', r.paid_at, 'is_manual', r.is_manual,
         'hold_expires_at', r.hold_expires_at, 'offer_expires_at', r.offer_expires_at,
-        'late_drop_refund', r.late_drop_refund, 'reserved_by', r.reserved_by) order by r.sort_at, r.id)
+        'refund_owed', refund_owed(r.id), 'late_drop_refund', r.late_drop_refund, 'reserved_by', r.reserved_by) order by r.sort_at, r.id)
       from registrations r join profiles pr on pr.id = r.user_id where r.game_id = g.id), '[]'::jsonb),
     'collected_cents', coalesce((select sum(case when kind in ('charged','captured','refund_failed') then amount_cents
                                                 when kind = 'refunded' then -amount_cents else 0 end)
@@ -1752,12 +1794,14 @@ end $$;
 -- A refund came back and the organizer has paid the player another way.
 create or replace function public.admin_settle_refund(p_reg bigint) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare a profiles := require_admin(); r registrations;
+declare a profiles := require_admin(); r registrations; owed int;
 begin
-  update registrations set pay_state = 'refunded' where id = p_reg and pay_state = 'refund_failed' returning * into r;
-  if not found then raise exception 'There is no returned refund to settle.'; end if;
+  select * into r from registrations where id = p_reg for update;
+  owed := refund_owed(p_reg);
+  if r.id is null or owed <= 0 then raise exception 'There is no returned refund to settle.'; end if;
+  update registrations set pay_state = 'refunded' where id = p_reg and pay_state = 'refund_failed';
   insert into payment_events (registration_id, game_id, user_id, kind, amount_cents, stripe_ref)
-  values (r.id, r.game_id, r.user_id, 'refunded', r.amount_cents, 'paid back outside Stripe');
+  values (r.id, r.game_id, r.user_id, 'refunded', owed, 'paid back outside Stripe');
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -1855,9 +1899,10 @@ begin
       case when r.pay_state in ('authorized','captured') then ' Your payment is being returned automatically.' else '' end);
     n := n + 1;
   end loop;
-  -- Late drops that weren't refunded: refund those too, since the game isn't happening.
-  for r in select * from registrations where game_id = g.id and late_drop_refund in ('pending','forfeited') for update loop
-    update registrations set late_drop_refund = 'refunded' where id = r.id;
+  -- People who dropped late or were removed without a refund: refund those too, since the game isn't happening.
+  for r in select * from registrations where game_id = g.id
+             and (late_drop_refund in ('pending','forfeited') or (status = 'removed' and pay_state in ('authorized','captured'))) for update loop
+    update registrations set late_drop_refund = case when late_drop_refund is not null then 'refunded' end where id = r.id;
     perform give_money_back(r, 'game cancelled');
   end loop;
   return jsonb_build_object('ok', true, 'players', n);

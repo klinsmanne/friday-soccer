@@ -31,6 +31,15 @@ export async function getWebhookSecret(env) {
   return raw ? JSON.parse(raw).secret : null;
 }
 
+// An older Stripe version doesn't know refund.failed and reports those through the other two.
+async function withEvents(send) {
+  try { return await send(EVENTS); }
+  catch (e) {
+    if (e.status !== 400) throw e;
+    return send(EVENTS.filter((x) => x !== 'refund.failed'));
+  }
+}
+
 // One-time setup the app does for itself: push keys, and telling Stripe where to send payment updates.
 export async function ensureSetup(env) {
   if (setupDone) return;
@@ -41,17 +50,17 @@ export async function ensureSetup(env) {
     const raw = await rpc(env, 'get_secret', { p_key: key });
     const saved = raw ? JSON.parse(raw) : null;
     if (!saved || saved.url !== url) {
-      const ep = await stripe(env, 'POST', '/webhook_endpoints', {
+      const ep = await withEvents((events) => stripe(env, 'POST', '/webhook_endpoints', {
         url,
         description: 'Midwest FC sign-ups',
-        enabled_events: EVENTS,
-      });
+        enabled_events: events,
+      }));
       await rpc(env, 'set_secret', { p_key: key, p_value: JSON.stringify({ id: ep.id, secret: ep.secret, url, events: EVENTS.join() }) });
       if (saved && saved.id) {
         try { await stripe(env, 'DELETE', `/webhook_endpoints/${saved.id}`); } catch {}
       }
     } else if (saved.events !== EVENTS.join()) {
-      await stripe(env, 'POST', `/webhook_endpoints/${saved.id}`, { enabled_events: EVENTS });
+      await withEvents((events) => stripe(env, 'POST', `/webhook_endpoints/${saved.id}`, { enabled_events: events }));
       await rpc(env, 'set_secret', { p_key: key, p_value: JSON.stringify({ ...saved, events: EVENTS.join() }) });
     }
   }
@@ -68,7 +77,9 @@ async function closePage(env, session, idem) {
     if (!(e instanceof StripeError) || e.status >= 500 || e.status === 429) throw e;
   }
   try {
-    const found = await recordPaidSession(env, await stripe(env, 'GET', `/checkout/sessions/${session}`));
+    const s = await stripe(env, 'GET', `/checkout/sessions/${session}`);
+    if (s.status === 'open') throw new Error('Stripe did not close the payment page');
+    const found = await recordPaidSession(env, s);
     return Boolean(found) && ['confirmed', 'already'].includes(found.result);
   } catch (e) {
     if (e.status !== 404) throw e;   // 404: a page from Stripe's test mode, after switching to live
@@ -83,7 +94,10 @@ export async function checkExpiring(env) {
   for (const id of sessions) {
     try {
       if (!(await closePage(env, id))) await rpc(env, 'session_closed', { p_session: id });
-    } catch (e) { console.error('checking a payment page', String(e.message || e)); }   // asked again next minute
+    } catch (e) {   // asked again next minute
+      console.error('checking a payment page', String(e.message || e));
+      if (!(e instanceof StripeError)) break;   // Stripe isn't answering at all: don't hold up the rest
+    }
   }
   return sessions.length;
 }
@@ -189,11 +203,11 @@ export async function runTick(env, connectFn) {
   let asked = 0;
   try { asked = await checkExpiring(env); } catch (e) { log.check_error = String(e.message || e); }
   // One part failing must not hold up the others (e.g. refunds still go out if a game rule fails).
-  try { log.db = await rpc(env, 'tick_db', {}); } catch (e) { log.db_error = String(e.message || e); }
+  try { log.db = await rpc(env, 'tick_db', { p_ask_first: Boolean(env.STRIPE_SECRET_KEY) }); } catch (e) { log.db_error = String(e.message || e); }
   try { log.tasks = await processTasks(env, 6 - asked); } catch (e) { log.tasks_error = String(e.message || e); }
   // Cloudflare's free plan allows 50 outside requests per run, and each payment task or check uses up to 5.
   try {
-    log.messages = await processOutbox(env, connectFn, { maxPushes: Math.max(4, 32 - 5 * (asked + (log.tasks || 0))) });
+    log.messages = await processOutbox(env, connectFn, { maxPushes: Math.max(4, 30 - 5 * (asked + (log.tasks || 0))) });
   } catch (e) { log.messages_error = String(e.message || e); }
   return log;
 }

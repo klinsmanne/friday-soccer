@@ -27,6 +27,13 @@ async function workReport(env) {
 
 const KICK_GAP_MS = 3000;
 const lastKick = new Map();      // user id -> time; anything skipped is picked up by the every-minute run
+function tooSoon(key) {
+  const now = Date.now();
+  if (now - (lastKick.get(key) || 0) < KICK_GAP_MS) return true;
+  if (lastKick.size > 500) lastKick.clear();
+  lastKick.set(key, now);
+  return false;
+}
 let healthCache = null;          // the status page is public, so don't call every service on every visit
 
 function bearer(request) {
@@ -102,7 +109,7 @@ async function webhook(request, env, ctx) {
 
   if (event.type === 'checkout.session.completed') {
     await recordPaidSession(env, s);
-  } else if (event.type === 'charge.refund.updated' || event.type === 'refund.updated') {
+  } else if (['charge.refund.updated', 'refund.updated', 'refund.failed'].includes(event.type)) {
     if (['failed', 'canceled'].includes(s.status)) {
       await rpc(env, 'refund_failed', { p_refund: s.id, p_pi: s.payment_intent, p_reason: s.failure_reason || s.status });
     }
@@ -163,6 +170,7 @@ export default {
         // The player is back from Stripe. Ask Stripe right away instead of waiting for its message.
         const user = await getUser(env, bearer(request));
         if (!user) return json({ error: 'Please sign in again.' }, 401);
+        if (tooSoon(`confirm ${user.id}`)) return json({ ok: true });
         const { game_id } = await request.json().catch(() => ({}));
         const id = await rpc(env, 'open_session', { p_user: user.id, p_game: Number(game_id) || 0 });
         if (id) await recordPaidSession(env, await stripe(env, 'GET', `/checkout/sessions/${id}`));
@@ -172,12 +180,7 @@ export default {
         // After a player or the organizer changes something, process refunds/messages right away.
         const user = await getUser(env, bearer(request));
         if (!user) return json({ error: 'Please sign in again.' }, 401);
-        const now = Date.now();
-        if (now - (lastKick.get(user.id) || 0) >= KICK_GAP_MS) {
-          if (lastKick.size > 500) lastKick.clear();
-          lastKick.set(user.id, now);
-          ctx.waitUntil(runTick(env, connect).catch(() => {}));
-        }
+        if (!tooSoon(user.id)) ctx.waitUntil(runTick(env, connect).catch(() => {}));
         return json({ ok: true });
       }
       if (path.startsWith('/api/')) return json({ error: 'Not found' }, 404);

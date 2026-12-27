@@ -106,7 +106,11 @@ try {
   await boss.locator('.person', { hasText: 'splayer' }).locator('text=Manage').click();
   await boss.click('text=Change mobile number'); await boss.fill('#np', '312 555 0199'); await boss.click('.modal button:has-text("Save")');
   await see(boss, '(312) 555-0199'); ok('the organizer changes a member’s number');
-  await goto(player, '#/profile'); await player.locator('#p[readonly]').waitFor(); await player.fill('#n', 'Sam Player'); await player.click('button:has-text("Save")'); await see(player, 'Coming soon');
+  // A screen saved on the phone before the app was invite-only doesn't say whether they are in the club
+  await player.evaluate(() => { const c = JSON.parse(localStorage.fs_home); delete c.home.me.in_club; localStorage.fs_home = JSON.stringify(c); });
+  await goto(player, '#/profile'); await player.reload(); await player.locator('#n').waitFor();
+  await player.fill('#n', 'Sam Player'); await player.click('button:has-text("Save")'); await see(player, 'Coming soon');
+  await boss.reload(); await see(boss, 'Sam Player'); assert.equal(await boss.locator('.person', { hasText: 'splayer' }).count(), 0); ok('a member with an old saved screen can still save their profile');
 
   // Scheduling
   await goto(boss, '#/admin/games');

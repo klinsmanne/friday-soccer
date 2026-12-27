@@ -366,7 +366,7 @@ function renderSignIn(step, error = '') {
 const showPhone = (p) => String(p || '').replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
 
 function renderProfile(first) {
-  const h = S.home, me = h.me, joining = !me.in_club;
+  const h = S.home, me = h.me, joining = me.in_club === false;
   const requestable = first ? [] : h.memberships.filter((m) => !['pending', 'approved'].includes(m.status));
   const statusText = { approved: 'Member', pending: 'Waiting for approval', declined: 'Not approved', removed: 'Removed' };
   app.innerHTML = `${first ? '' : topBar('<a class="iconbtn" href="#/">Done</a>')}
@@ -401,7 +401,7 @@ function renderProfile(first) {
     const b = f.querySelector('button[type=submit]'); b.disabled = true;
     f.querySelectorAll('.err').forEach((x) => { x.textContent = ''; }); f.p.removeAttribute('aria-invalid');
     try {
-      if (!me.in_club) {
+      if (me.in_club === false) {
         const r = await rpc('redeem_invite', { p_phone: f.p.value, p_full_name: f.n.value, p_accept_waiver: !!me.waiver || f.w.checked, p_token: stored('fs_invite') });
         if (r.state) { store('fs_invite', null); return renderBadInvite(r.state); }
         if (r.error) throw Object.assign(new Error(r.error), { field: r.field });

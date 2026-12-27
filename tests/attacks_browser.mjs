@@ -36,14 +36,14 @@ async function clean(name) {
 await page.goto(base);
 await page.fill('#email', 'organizer@example.com'); await page.click('text=Send my code');
 await page.fill('#code', '123456'); await page.click('button:has-text("Sign in")');
-await page.waitForSelector('nav.foot'); await clean('home');
+await page.waitForSelector('#tabbar a'); await clean('home');
 assert.ok((await page.innerText('#app')).includes('onerror')); // the attack text is there, shown as plain text
 for (const h of ['/admin/games', '/admin/game/1', '/admin/members', '/admin/message', '/admin/settings', '/admin/history', '/motm', '/history', '/profile']) {
   await page.evaluate((x) => { location.hash = '#' + x; }, h);
   await page.waitForTimeout(300); await page.waitForFunction(() => !document.querySelector('.spinner'));
   await clean(h);
-  const opener = { '/admin/game/1': '[data-remove]', '/admin/members': '[data-more]' }[h];
-  if (opener) { await page.click(opener); await page.waitForSelector('.modal'); await clean(`${h} pop-up`); await page.click('.modal button:last-child'); }
+  const opener = { '/admin/game/1': '[data-person]', '/admin/members': '[data-more]' }[h];
+  if (opener) { await page.click(opener); await page.waitForSelector('.modal'); await clean(`${h} pop-up`); await page.click('.modal .stack button:last-child'); }
 }
 await browser.close(); server.kill();
 console.log(`ok - scripts hidden in typed text never ran on ${screens} screens`);

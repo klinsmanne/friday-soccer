@@ -6,7 +6,7 @@ live, never a weakness that is still open.
 ## Who can do what
 | Who | How they are recognized | What they can reach |
 |---|---|---|
-| Visitor | nobody signed in | the sign-in page, `/api/config`, `/api/health`, `public_config()` |
+| Visitor | nobody signed in | the sign-in page, `/api/config`, `/api/health`, `/api/calendar` (only turns two times into a calendar file), `public_config()` |
 | Signed in, not approved | code sent to their email | their own profile, history and membership requests |
 | Approved member | organizer approval, per group | that group's games and player names; their own sign-ups |
 | Organizer | `profiles.is_admin`, not blocked | everything under Organizer |
@@ -23,6 +23,7 @@ live, never a weakness that is still open.
 8. **Escape everything on screen** with `esc()`. The page policy in `public/_headers` blocks inline scripts, so use `addEventListener` or `.onclick`, never `onclick="…"`. A new outside service must be added to that policy.
 9. **Errors shown to visitors are generic.** Details go to the Cloudflare log.
 10. **No secrets, member names or personal emails in the repo.** Keys live in Cloudflare only.
+11. **A phone keeps the last home screen** (`fs_home`), so the app opens without signal. Signing out, or in as someone else, must clear it. The service worker never saves anything under `/api`.
 
 ## Checks
 `bash tests/security.sh` runs the database and server security checks. It needs the local Postgres used by `tests/run.sh`.

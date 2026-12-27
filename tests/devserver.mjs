@@ -39,12 +39,21 @@ http.createServer(async (req, res) => {
   try {
     if (p === '/__time') { fakeNow = url.searchParams.get('t') || ''; return send(res, 200, { now: fakeNow }); }
     if (p === '/api/config') return send(res, 200, { supabaseUrl: `http://localhost:${PORT}/sb`, supabaseKey: 'dev', vapidPublicKey: null });
-    if (p === '/sb/auth/v1/otp') return send(res, 200, {});
+    if (p === '/sb/auth/v1/otp') {
+      // Like Supabase: an unknown email gets an account only if asked for, and the database can refuse it.
+      const { email, create_user, data } = await body(req);
+      if (await sql(`select id from auth.users where email = ${lit(email)}`)) return send(res, 200, {});
+      if (email === 'mail-down@example.com' && create_user) return send(res, 500, { error_code: 'unexpected_failure', msg: 'Error sending confirmation email' });
+      if (!create_user) return send(res, 422, { error_code: 'otp_disabled', msg: 'Signups not allowed for otp' });
+      try { await sql(`insert into auth.users (email, raw_user_meta_data) values (${lit(email)}, ${lit(data || {})})`); }
+      catch { return send(res, 500, { error_code: 'unexpected_failure', msg: 'Unexpected failure, please check server logs for more information' }); }
+      return send(res, 200, {});
+    }
     if (p === '/sb/auth/v1/verify') {
       const { email, token } = await body(req);
       if (token !== '123456') return send(res, 400, { msg: 'Token has expired or is invalid' });
-      let id = await sql(`select id from auth.users where email = ${lit(email)}`);
-      if (!id) id = await sql(`insert into auth.users (email) values (${lit(email)}) returning id`);
+      const id = await sql(`select id from auth.users where email = ${lit(email)}`);
+      if (!id) return send(res, 400, { msg: 'Token has expired or is invalid' });
       return send(res, 200, { access_token: 'dev:' + id, refresh_token: id, expires_in: 3600 });
     }
     if (p === '/sb/auth/v1/token') { const { refresh_token: id } = await body(req); return send(res, 200, { access_token: 'dev:' + id, refresh_token: id, expires_in: 3600 }); }
@@ -72,7 +81,7 @@ http.createServer(async (req, res) => {
       if (!file) return send(res, 404, { error: 'Not found' });
       res.writeHead(200, { 'Content-Type': 'text/calendar' }); return res.end(file);
     }
-    if (p === '/api/kick') return send(res, 200, { ok: true });
+    if (p === '/api/kick' || p === '/api/confirm') return send(res, 200, { ok: true });
     const file = path.join(ROOT, p === '/' ? 'index.html' : p);
     const data = await readFile(file);
     res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Content-Security-Policy': pageRules });

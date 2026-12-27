@@ -13,7 +13,8 @@ $PSQL -c "drop database if exists $DB with (force)" -c "create database $DB"
 $PSQL -d $DB -f tests/supabase_stub.sql >/dev/null
 sed -E 's/\bnow\(\)/public.clock()/g' supabase/schema.sql | $PSQL -d $DB >/dev/null
 $PSQL -d $DB >/dev/null <<'SQL'
-insert into auth.users (email) values ('organizer@example.com'), ('player@example.com');
+insert into auth.users (email, raw_user_meta_data) values ('organizer@example.com', null), ('player@example.com', auth.test_invited());
+delete from invites;
 update profiles set full_name = initcap(split_part(email, '@', 1)) || ' Example', waiver_accepted_at = now();
 insert into memberships (user_id, category_id, status) select id, 'friday', 'approved' from profiles;
 -- A Friday game about a week away, with sign-ups already open.

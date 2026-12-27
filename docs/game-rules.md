@@ -4,8 +4,17 @@ These are the rules the owner confirmed. The tests check them, and reviews compa
 All times are US Central. Only the owner changes a rule; when one changes, update this file in the same pull request.
 
 ## Joining
-- Sign in with an emailed code, add a full name, accept the waiver and pick one or both groups (Friday, Wednesday).
-- An organizer approves each person for each group. Until then they see only a "request pending" screen.
+- The app is invite-only. An organizer invites a mobile number and sends that person their own link, from the
+  organizer's own phone. Without an invitation nobody can make an account.
+- A link lets in one person, once, and only with the number it was sent to. It runs out after two weeks, and locks
+  after five wrong numbers or three different emails. The organizer can cancel it or make a new one.
+- The new player signs in with an emailed code, enters the invited number and their full name, and accepts the waiver.
+  An organizer then approves them in the app, once, seeing their number and name next to the number and name invited. Until then they see only a "waiting" screen.
+- Once approved, a member stays in until an organizer removes them. They never need another invitation, unless they are
+  removed from every group.
+- Players can change the name others see whenever they like. Organizers also keep seeing the name and number they invited.
+  Only an organizer can change the number of someone who joined by invitation. Each number belongs to one member.
+- A member can ask to join the other group (Friday or Wednesday); an organizer approves that too.
 - Approval lets a member see and sign up for that group's games. Every priced game is still paid at sign-up.
 
 ## A Friday game
@@ -22,7 +31,8 @@ All times are US Central. Only the owner changes a rule; when one changes, updat
   until a day after the game.
 
 ## Waitlist
-- Joining is free. When a spot opens, the next person is offered it for 2 hours, or 30 minutes on game day.
+- Joining is free. When a spot opens, the next person is offered it for 2 hours, or 30 minutes in the last 6 hours before kickoff
+  (from 4 PM for a 10 PM game). Not yet confirmed by the owner; this said "on game day" until 2026-12-27, but the app always worked this way.
 - The offer clock pauses from 10 PM to 9 AM. An unpaid offer goes to the next person.
 
 ## Organizers

@@ -20,6 +20,8 @@ const whenDay = (iso) => `${timeOf(iso)} ${dayOf(iso)}`; // 10:00 AM Mon, Oct 19
 const badgeHtml = (badges) => (badges || []).map((b) => String(b).startsWith('MOTM')
   ? `<span class="badge b-motm" title="Man of the Match">🏆 ${esc(String(b).replace(' x', ' ×'))}</span>`
   : `<span class="badge b-${esc(String(b).toLowerCase())}">${esc(b)}</span>`).join('');
+// In a game's own lists the group is obvious, so only the trophy is shown.
+const trophyHtml = (badges) => badgeHtml((badges || []).filter((b) => String(b).startsWith('MOTM')));
 function store(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 function stored(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
 
@@ -109,7 +111,7 @@ async function authCall(path, body) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     const err = new Error(d.msg || d.error_description || d.message || 'Something went wrong. Please try again.');
-    err.status = r.status;
+    err.status = r.status; err.code = d.error_code;
     throw err;
   }
   return d;
@@ -136,6 +138,16 @@ async function token() {
     await S.refreshing;
   }
   return S.session && S.session.access_token;
+}
+
+// The one question a visitor can ask before signing in: does this invitation still work?
+async function inviteStatus(tok) {
+  const c = await config();
+  const r = await fetch(`${c.supabaseUrl}/rest/v1/rpc/invite_status`, {
+    method: 'POST', headers: { apikey: c.supabaseKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_token: tok }),
+  });
+  if (!r.ok) throw new Error('Couldn\'t check your invitation. Please try again.');
+  return r.json();
 }
 
 async function rpc(fn, args = {}) {
@@ -183,14 +195,19 @@ const onHome = () => ['', '#', '#/'].includes(location.hash);
 async function route() {
   const n = ++S.routes;
   clearInterval(S.poll); clearInterval(S.refreshTimer);
+  // A personal invitation link: remember it, and take it out of the address bar.
+  const invited = /^#\/join\/([\w-]{8,64})$/.exec(location.hash);
+  if (invited) { store('fs_invite', invited[1]); S.home = null; history.replaceState(null, '', '/'); }
   S.homeHtml = null; S.joining = false;
   showTabs(null);
-  if (!S.session) return renderSignIn();
+  if (!S.session) return stored('fs_invite') ? renderInvited() : renderSignIn();
   const h = location.hash.replace(/^#/, '') || '/';
   try {
     if (!S.home && !(await fetchHome())) return;
     if (n !== S.routes) return;
     const me = S.home.me;
+    if (me.in_club === false && !stored('fs_invite') && !me.has_invite) return renderInviteOnly();
+    if (me.in_club) store('fs_invite', null);
     if (mustJoin(S.home)) { S.joining = true; return renderProfile(true); }
     if (S.home.sections.length || me.is_admin) showTabs(h.split('/')[1]);
     if (h.startsWith('/admin') && me.is_admin) { const [, , tab, id] = h.split('/'); return renderAdmin(tab || 'games', id); }
@@ -233,24 +250,86 @@ function topBar(right = '') {
 }
 
 // ---------- sign in ----------
-function renderSignIn(step = 'email', error = '') {
+const BAD_INVITE = {
+  used: ['This link has been used', 'Each invitation works for one person. If you joined with it, sign in with your email. If not, ask the organizer for your own.'],
+  expired: ['This invitation has expired', 'Ask the organizer to send you a new one.'],
+  locked: ['This invitation is locked', 'The wrong mobile number was entered too many times. Ask the organizer to send you a new one.'],
+  full: ['This link has been tried too often', 'If you already started joining, sign in with the same email. If not, ask the organizer to send you a new one.'],
+  unknown: ['This invitation doesn\'t work', 'Check that you opened the whole link, or ask the organizer to send you a new one.'],
+};
+
+async function renderInvited() {
+  let state;
+  try { state = await inviteStatus(stored('fs_invite')); } catch (e) {
+    app.innerHTML = `${topBar()}<div class="card center"><p>${esc(e.message)}</p><button class="btn" id="retry">Try again</button></div>`;
+    document.getElementById('retry').onclick = () => route();
+    return;
+  }
+  if (state === 'ok') return renderSignIn();
+  store('fs_invite', null);
+  renderBadInvite(state);
+}
+
+function renderBadInvite(state) {
+  const [title, text] = BAD_INVITE[state] || BAD_INVITE.unknown;
+  app.innerHTML = `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>${esc(title)}</h1><p class="muted">${esc(text)}</p></div>
+    <section class="card"><button class="btn" id="in">${S.session ? 'Continue' : 'Sign in'}</button></section>`;
+  document.getElementById('in').onclick = () => { S.home = null; route(); };
+}
+
+// Signed in, but not in the club: never invited, or removed.
+function renderInviteOnly() {
+  const declined = S.home.memberships.some((m) => m.status === 'declined');
+  app.innerHTML = `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>${declined ? 'Not approved' : 'You need an invitation'}</h1></div>
+    <section class="card center"><p>${declined ? 'Your request to join wasn\'t approved. If you think that\'s a mistake, contact the organizer.'
+      : 'Midwest FC is invite-only. Ask the organizer to invite your mobile number, then open the personal link they send you.'}</p>
+      <p class="muted small">Signed in as ${esc(S.home.me.email)}</p><button class="btn secondary" id="out">Sign out</button></section>`;
+  document.getElementById('out').onclick = signOut;
+}
+
+// Members get a code. A new email address only gets one with an open invitation; the database checks it.
+async function sendCode() {
+  const invite = stored('fs_invite');
+  const done = () => store('fs_code', { email: S.email, at: Date.now() });
+  try { await authCall('otp', { email: S.email, create_user: false }); return done(); }
+  catch (e) { if (e.code !== 'otp_disabled' && e.status !== 422) throw e; }
+  // No account yet: only an open invitation, or an organizer's email, can start one.
+  try { await authCall('otp', { email: S.email, create_user: true, data: invite ? { invite } : {} }); return done(); }
+  catch (e) {
+    if (e.status !== 500) throw e;
+    if (/sending/i.test(e.message)) throw new Error('We couldn\'t send the email. Please try again in a few minutes.');
+    if (invite && await inviteStatus(invite) === 'ok') throw new Error('Something went wrong on our side. Please try again in a minute.');
+    throw new Error(invite ? 'This invitation can\'t be used any more. Ask the organizer for a new one.'
+      : 'We don\'t know that email. Check the spelling. If you\'re new, open the personal link the organizer sent you.');
+  }
+}
+
+function renderSignIn(step, error = '') {
+  const invited = Boolean(stored('fs_invite'));
+  // Phones often reload the page when someone comes back from their email app: carry on where they were.
+  const sent = stored('fs_code');
+  if (!step) {
+    step = sent && Date.now() - sent.at < 50 * 60e3 ? 'code' : 'email';
+    if (step === 'code') S.email = sent.email;
+  }
   if (step === 'email') {
     app.innerHTML = `
-      <div class="hero"><img src="/icons/icon-192.png" alt=""><h1>Midwest FC</h1>
-      <p class="muted">Pickup soccer · members sign-up</p></div>
+      <div class="hero"><img src="/icons/icon-192.png" alt=""><h1>${invited ? 'You\'re invited!' : 'Midwest FC'}</h1>
+      <p class="muted">${invited ? 'Join Midwest FC pickup soccer' : 'Pickup soccer · members sign-up'}</p></div>
       <form class="card" id="f">
         <label for="email">Your email</label>
         <input id="email" type="email" inputmode="email" autocomplete="email" required placeholder="you@example.com" value="${esc(S.email)}">
         <p class="muted small">We'll email you a sign-in code. No password needed.</p>
         <button class="btn" type="submit">Send my code</button>
-        <div class="err">${esc(error)}</div>
+        <div class="err" role="alert">${esc(error)}</div>
+        ${invited ? '' : '<p class="muted small center">Midwest FC is invite-only. New here? Open the personal link the organizer sent you.</p>'}
       </form>`;
     const f = document.getElementById('f');
     f.onsubmit = async (e) => {
       e.preventDefault();
       S.email = f.email.value.trim().toLowerCase();
       const b = f.querySelector('button'); b.disabled = true; b.textContent = 'Sending…';
-      try { await authCall('otp', { email: S.email, create_user: true }); renderSignIn('code'); }
+      try { await sendCode(); renderSignIn('code'); }
       catch (err) { renderSignIn('email', err.message); }
     };
     return;
@@ -260,55 +339,59 @@ function renderSignIn(step = 'email', error = '') {
     <p class="muted">We sent a code to <b>${esc(S.email)}</b></p></div>
     <form class="card" id="f">
       <label for="code">Enter the code</label>
-      <input id="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required placeholder="••••••">
+      <input id="code" type="text" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required placeholder="••••••">
       <button class="btn" type="submit" style="margin-top:14px">Sign in</button>
-      <div class="err">${esc(error)}</div>
+      <div class="err" role="alert">${esc(error)}</div>
       <p class="center small"><button class="linkbtn" type="button" id="back">Use a different email</button>
       · <button class="linkbtn" type="button" id="again">Send a new code</button></p>
       <p class="muted small center">If the email has a sign-in link instead of a code, just tap the link. Can't find it? Check your spam folder.</p>
     </form>`;
   const f = document.getElementById('f');
   f.code.focus();
-  document.getElementById('back').onclick = () => renderSignIn('email');
+  document.getElementById('back').onclick = () => { store('fs_code', null); renderSignIn('email'); };
   document.getElementById('again').onclick = async () => {
-    try { await authCall('otp', { email: S.email, create_user: true }); toast('New code sent'); } catch (e) { toast(e.message); }
+    try { await sendCode(); toast('New code sent'); } catch (e) { toast(e.message); }
   };
   f.onsubmit = async (e) => {
     e.preventDefault();
     const b = f.querySelector('button[type=submit]'); b.disabled = true; b.textContent = 'Checking…';
     try {
       setSession(await authCall('verify', { type: 'email', email: S.email, token: f.code.value.replace(/\D/g, '') }));
+      store('fs_code', null); store('fs_home', null); S.login++;
       S.home = null; location.hash = '#/'; route();
     } catch (err) { renderSignIn('code', 'That code didn\'t work. Check it, or send a new one.'); }
   };
 }
 
 // ---------- profile + membership requests ----------
+const showPhone = (p) => String(p || '').replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
+
 function renderProfile(first) {
-  const h = S.home, me = h.me;
-  const requestable = h.memberships.filter((m) => !['pending', 'approved'].includes(m.status));
+  const h = S.home, me = h.me, joining = me.in_club === false;
+  const requestable = first ? [] : h.memberships.filter((m) => !['pending', 'approved'].includes(m.status));
   const statusText = { approved: 'Member', pending: 'Waiting for approval', declined: 'Not approved', removed: 'Removed' };
   app.innerHTML = `${first ? '' : topBar('<a class="iconbtn" href="#/">Done</a>')}
-    ${first ? `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>Join Midwest FC</h1><p class="muted">Tell us who you are and which games you play.</p></div>` : ''}
+    ${first ? `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>Join Midwest FC</h1><p class="muted">Tell us who you are.${joining ? ' The organizer approves new players, and we\'ll email you when you\'re in.' : ''}</p></div>` : ''}
     <form class="card" id="f">
       ${first ? '' : '<h2>Your profile</h2>'}
-      <label for="n">Full name</label>
+      <label for="n">${first ? 'Full name' : 'Name other players see'}</label>
       <input id="n" type="text" autocomplete="name" required placeholder="First and last name" value="${esc(me.full_name)}">
-      <p class="muted small">Shown on the player list.</p>
-      <label for="p">Phone (optional)</label>
-      <input id="p" type="tel" autocomplete="tel" placeholder="(555) 123-4567" value="${esc(me.phone)}">
-      <p class="muted small">Only the organizer can see it.</p>
+      <p class="muted small">Shown on the player list. ${first ? 'You can change it later.' : 'Change it whenever you like.'}</p>
+      <label for="p">Mobile number</label>
+      <input id="p" type="tel" autocomplete="tel" aria-describedby="p-err p-note" ${joining ? 'required' : ''} ${me.phone_locked ? 'readonly' : ''} placeholder="(555) 123-4567" value="${esc(showPhone(me.phone))}">
+      <div class="err" id="p-err" role="alert"></div>
+      <p class="muted small" id="p-note">${joining ? 'Use the number your invitation was sent to. ' : ''}Only organizers can see your number.${joining ? ' They also keep the name and number you were invited with.' : ''}${me.phone_locked ? ' New number? Ask the organizer to change it.' : ''}</p>
       ${!first ? `<label>Your groups</label>
         ${h.memberships.map((m) => `<div class="row-item"><div class="who"><b>${esc(m.category)}</b></div>
           ${m.status ? `<span class="tag ${m.status === 'approved' ? '' : m.status === 'pending' ? 'warn' : 'grey'}">${statusText[m.status]}</span>` : '<span class="tag grey">Not a member</span>'}</div>`).join('')}` : ''}
-      ${requestable.length && !(me.is_admin && first) ? `<label>${first ? 'Which games do you want to join?' : 'Ask to join'}</label>
+      ${requestable.length ? `<label>Ask to join</label>
         ${requestable.map((m) => `<label class="check"><input type="checkbox" name="req" value="${esc(m.category_id)}"> ${esc(m.category)}</label>`).join('')}
-        <p class="muted small">The organizer approves every new member. You'll get an email once you're in.</p>` : ''}
+        <p class="muted small">The organizer approves requests. You'll get an email once you're in.</p>` : ''}
       ${me.waiver ? '' : `<div class="waiver">${esc(WAIVER)}</div>
         <label class="check"><input type="checkbox" id="w" required> I have read and agree to this</label>`}
-      <button class="btn" type="submit" style="margin-top:18px">${first ? (me.is_admin ? 'Continue' : 'Send my request') : 'Save'}</button>
-      <div class="err"></div>
-      ${first ? '' : `<p class="center small muted">Signed in as ${esc(me.email)} · <button class="linkbtn" type="button" id="out">Sign out</button></p>`}
+      <button class="btn" type="submit" style="margin-top:18px">${first ? (joining ? 'Send my request' : 'Continue') : 'Save'}</button>
+      <div class="err" id="f-err" role="alert"></div>
+      ${first && !joining ? '' : `<p class="center small muted">Signed in as ${esc(me.email)} · <button class="linkbtn" type="button" id="out">Sign out</button></p>`}
     </form>${!first && h.sections.length ? ideaLink() : ''}`;
   const f = document.getElementById('f');
   const out = document.getElementById('out');
@@ -316,11 +399,23 @@ function renderProfile(first) {
   f.onsubmit = async (e) => {
     e.preventDefault();
     const req = [...f.querySelectorAll('input[name=req]:checked')].map((x) => x.value);
+    const b = f.querySelector('button[type=submit]'); b.disabled = true;
+    f.querySelectorAll('.err').forEach((x) => { x.textContent = ''; }); f.p.removeAttribute('aria-invalid');
     try {
-      await rpc('save_profile', { p_full_name: f.n.value, p_phone: f.p.value, p_accept_waiver: !!(f.w && f.w.checked), p_request: req.length ? req : null });
+      if (me.in_club === false) {
+        const r = await rpc('redeem_invite', { p_phone: f.p.value, p_full_name: f.n.value, p_accept_waiver: !!me.waiver || f.w.checked, p_token: stored('fs_invite') });
+        if (r.state) { store('fs_invite', null); return renderBadInvite(r.state); }
+        if (r.error) throw Object.assign(new Error(r.error), { field: r.field });
+        kick();
+      } else await rpc('save_profile', { p_full_name: f.n.value, p_phone: f.p.value, p_accept_waiver: !!(f.w && f.w.checked), p_request: req.length ? req : null });
       if (req.length) kick();
-      S.home = null; location.hash = '#/'; toast(req.length ? 'Request sent ✓' : 'Saved'); route();
-    } catch (err) { f.querySelector('.err').textContent = err.message; }
+      S.home = null; location.hash = '#/'; toast(req.length || joining ? 'Request sent ✓' : 'Saved'); route();
+    } catch (err) {
+      b.disabled = false;
+      const onPhone = err.field === 'phone';
+      document.getElementById(onPhone ? 'p-err' : 'f-err').textContent = err.message;
+      if (onPhone) { f.p.setAttribute('aria-invalid', 'true'); f.p.focus(); f.p.scrollIntoView({ block: 'center' }); }
+    }
   };
 }
 
@@ -355,8 +450,8 @@ function renderPending() {
       ${pending.length ? `<p>Thanks, <b>${esc(h.me.full_name)}</b>! Your request to join <b>${pending.map((m) => esc(m.category)).join('</b> and <b>')}</b>
         is waiting for the organizer's approval.</p><p class="muted">We'll email you at ${esc(h.me.email)} as soon as you're approved.
         Then you'll see the games here and can sign up when sign-ups open.</p>`
-        : `<p>You're not a member of any game group right now.</p><p class="muted">Ask to join from your profile.</p>`}
-      <a class="btn secondary" href="#/profile" style="margin-top:8px">${pending.length ? 'View my profile' : 'Ask to join'}</a>
+        : '<p>There are no game groups right now.</p>'}
+      <a class="btn secondary" href="#/profile" style="margin-top:8px">View my profile</a>
     </section>
     <p class="center small"><button class="linkbtn muted" id="out">Sign out</button></p>`;
   document.getElementById('out').onclick = signOut;
@@ -368,7 +463,7 @@ function renderPending() {
 // Has this person still to fill in the first form?
 function mustJoin(home) {
   const asked = home.memberships.some((m) => m.status === 'pending' || m.status === 'approved');
-  return !home.me.full_name || !home.me.waiver || (!home.me.is_admin && !asked);
+  return !home.me.full_name || !home.me.waiver || (!home.me.is_admin && !asked) || home.me.in_club === false;
 }
 
 // Asks for the home screen. False means the answer was ignored: the person signed out, or a newer answer got here first.
@@ -423,8 +518,8 @@ function chargeTerms(g) {
   if (!g.price_cents) return '';
   const price = money(g.price_cents), by = whenOf(g.drop_deadline_at), left = new Date(g.drop_deadline_at) - Date.now() - (S.skew || 0);
   if (left <= 5 * 60e3) return `Your card is charged ${price} now. If you drop out, you get it back only if someone takes your spot. If we cancel the game, you get a full refund.`;
-  if (left >= 6 * 864e5) return `Your card is charged ${price} now. Drop out before ${timeOf(g.drop_deadline_at)} ${dayOf(g.drop_deadline_at)} for a full refund.`;
-  return `We hold ${price} on your card now and charge it ${by}. Drop out before then and you pay nothing.`;
+  if (left >= 6 * 864e5) return `Your card is charged ${price} now. Drop out before ${timeOf(g.drop_deadline_at)} ${dayOf(g.drop_deadline_at)} for a full refund. After that, you're refunded only if someone takes your spot.`;
+  return `We hold ${price} on your card now and charge it ${by}. Drop out before then and you pay nothing. After that, you're refunded only if someone takes your spot.`;
 }
 // The time limit depends on when the spot opens, so don't promise one of the two.
 const OFFER_TIME = '2 hours, or 30 minutes close to kickoff';
@@ -441,7 +536,7 @@ function actionHtml(v, me) {
   if (active && active.status === 'confirmed') {
     const held = active.pay_state === 'authorized';
     return `<div class="status in">You're in ✓<small>${active.is_manual ? 'Added by the organizer' :
-      held ? `Card on hold for ${price}, charged ${whenOf(g.drop_deadline_at)}` : free ? 'Free game' : 'Paid'}</small></div>
+      held ? `Card on hold for ${price}, charged ${whenOf(g.drop_deadline_at)}` : free ? 'Free game' : new Date(g.drop_deadline_at) - Date.now() - (S.skew || 0) > 0 ? `Paid. Full refund if you drop out by ${whenOf(g.drop_deadline_at)}` : 'Paid'}</small></div>
       ${btn('calendar', 'Add to calendar', 'ghost')}
       ${link('drop', 'I can\'t make it — drop out')}`;
   }
@@ -451,9 +546,9 @@ function actionHtml(v, me) {
       ${link('drop', 'Release my spot')}`;
   }
   if (active && active.status === 'offered' && active.reserved_by) {
-    const why = active.reserved_by === 'motm' ? '🏆 Your MOTM spot' : 'Spot saved for you';
+    const why = active.reserved_by === 'motm' ? '🏆 Your MOTM spot' : active.reserved_by === 'card' ? 'Please pay again' : 'Spot saved for you';
     const live = g.phase === 'open' && !inQuietNow();
-    return `<div class="status reserved">${why}<small>${active.reserved_by === 'motm' ? 'You won Man of the Match — pay to confirm' : 'The organizer saved it — pay to confirm'}</small></div>
+    return `<div class="status reserved">${why}<small>${active.reserved_by === 'motm' ? 'You won Man of the Match — pay to confirm' : active.reserved_by === 'card' ? 'The hold on your card ran out, so you haven\'t paid yet' : 'The organizer saved it — pay to confirm'}</small></div>
       ${btn('pay', `Pay ${price} to confirm`)}
       <div class="sub">${live ? `Pay within <b class="countdown" data-until="${active.offer_expires_at}">${remaining(active.offer_expires_at)}</b>`
         : `Pay by <b>${esc(whenDay(active.offer_expires_at))}</b>`} or it goes to the next person.</div>${terms}
@@ -486,14 +581,24 @@ function actionHtml(v, me) {
 
 const viewsOf = (sec) => sec.views || (sec.view ? [sec.view] : []);
 
+// The spots as a row of shirts, filled as people join. A light one is held for someone who hasn't paid yet.
+// The number beside them says the same, so screen readers skip the shirts.
+function shirtsHtml(v) {
+  const g = v.game, total = g.max_players;
+  if (total > 30) return `<div class="bar"><span style="width:${Math.min(100, Math.round((g.spots_taken / total) * 100))}%"></span></div>`;
+  const kind = (i) => (i < v.confirmed.length ? 'on' : i < g.spots_taken ? 'held' : '');
+  return `<div class="shirts" aria-hidden="true" style="--cols:${total > 12 ? Math.ceil(total / 2) : total}">${Array.from({ length: total }, (_, i) => `<i class="${kind(i)}"></i>`).join('')}</div>`;
+}
+
 function sectionHtml(sec, me) {
   const views = viewsOf(sec);
   const lm = sec.last_motm;
-  const head = `<h2 class="section-title">${esc(sec.category)} ${badgeHtml([sec.badge])}</h2>` +
+  const head = `<h2 class="section-title">${esc(sec.category)}</h2>` +
     (lm && lm.winners ? `<a class="motm-line" href="#/motm"><span class="ico">🏆</span><span class="txt"><small>Man of the Match · ${esc(dayOf(lm.kickoff_at))}</small>
       <b>${lm.winners.map((w) => esc(w.name) + (w.me ? ' (you!)' : '')).join(' & ')}</b></span><span class="chev">›</span></a>` : '');
   if (!views.length) {
-    return `${head}<section class="card center muted">No ${esc(sec.category)} are scheduled yet. You'll get an email when sign-ups open.</section>`;
+    return `${head}<section class="card game empty"><div class="kicker">Next game</div><h1>Coming soon</h1>
+      <div class="meta">No ${esc(sec.category)} are scheduled yet. You'll get an email when sign-ups open.</div></section>`;
   }
   return head + views.map((v) => gameBlockHtml(v, me)).join('') +
     (sec.upcoming.length ? `<section class="card"><details data-cat="${esc(sec.category_id)}"><summary>Upcoming ${esc(sec.category)} (${sec.upcoming.length})</summary>
@@ -504,31 +609,30 @@ function sectionHtml(sec, me) {
 
 function gameBlockHtml(v, me) {
   const g = v.game;
-  const pct = Math.min(100, Math.round((g.spots_taken / g.max_players) * 100));
   const lateDrop = v.my && v.my.status === 'dropped' && v.my.late_drop_refund === 'pending'
     ? `<div class="notice warn">You dropped after the deadline. If someone takes your spot, you'll be refunded automatically.</div>` : '';
-  const names = (list, extra) => list.map((p) => `<li class="${p.me ? 'me' : ''}"><span class="nm">${esc(p.name)}</span>${badgeHtml(p.badges)}${extra(p)}${p.me ? ' <span class="tag">You</span>' : ''}</li>`).join('');
+  const names = (list, extra) => list.map((p) => `<li class="${p.me ? 'me' : ''}"><span class="nm">${esc(p.name)}</span>${trophyHtml(p.badges)}${extra(p)}${p.me ? ' <span class="tag">You</span>' : ''}</li>`).join('');
   const left = g.max_players - g.spots_taken;
   return `<div class="game-block"><div class="game-main">${lateDrop}
     <section class="card game">
       <div class="kicker">${g.is_test ? 'Test game · practice sign-up' : g.phase === 'cancelled' ? 'Next game' : howSoon(g.kickoff_at)}</div>
       <h1>${esc(dayOf(g.kickoff_at))}</h1>
       <div class="meta">${esc(timeOf(g.kickoff_at))} – ${esc(timeOf(g.ends_at))} · ${esc(g.location)}</div>
-      <div class="spots"><b>${g.spots_taken}</b><span class="of">/${g.max_players}</span><span class="label">spots taken${g.phase === 'open' && left > 0 && left <= 5 ? ` · <b class="few">${left} left</b>` : ''}${g.waitlist_count ? ` · ${g.waitlist_count} waiting` : ''}</span></div>
-      <div class="bar"><span style="width:${pct}%"></span></div>
+      ${g.phase === 'cancelled' ? '' : `<div class="spots"><b>${g.spots_taken}</b><span class="of">/${g.max_players}</span><span class="label">spots taken${g.phase === 'open' && left > 0 && left <= 5 ? ` · <b class="few">${left} left</b>` : ''}${g.waitlist_count ? ` · ${g.waitlist_count} waiting` : ''}</span></div>
+      ${shirtsHtml(v)}`}
       ${actionHtml(v, me)}
     </section></div>
-    <div class="game-lists"><section class="card">
+    <div class="game-lists">${`${g.phase === 'cancelled' || !(v.confirmed.length || (v.reserved || []).length || v.paying_count) ? '' : `<section class="card">
       <h2>Playing (${v.confirmed.length})</h2>
       ${v.confirmed.length ? `<ol class="names">${names(v.confirmed, () => '')}</ol>`
-        : `<p class="muted">No one yet${g.phase === 'open' ? ' — be the first!' : '.'}</p>`}
+        : ''}
       ${(v.reserved || []).length ? `<p class="muted small" style="margin-bottom:4px">Spots saved (waiting for payment):</p>
-        <ul class="names reserved">${v.reserved.map((p) => `<li class="${p.me ? 'me' : ''}"><span class="nm">${esc(p.name)}</span>${badgeHtml(p.badges)}
+        <ul class="names reserved">${v.reserved.map((p) => `<li class="${p.me ? 'me' : ''}"><span class="nm">${esc(p.name)}</span>${trophyHtml(p.badges)}
           <span class="tag warn">${p.reason === 'motm' ? '🏆 MOTM spot' : 'Saved'}</span>${p.me ? ' <span class="tag">You</span>' : ''}</li>`).join('')}</ul>` : ''}
       ${v.paying_count ? `<p class="muted small">+ ${v.paying_count} paying right now</p>` : ''}
-    </section>
-    ${v.waitlist.length ? `<section class="card"><h2>Waitlist (${v.waitlist.length})</h2>
-      <ol class="names">${names(v.waitlist, (p) => (p.offered ? ' <span class="tag warn">Spot offered</span>' : ''))}</ol></section>` : ''}</div></div>`;
+    </section>`}
+    ${v.waitlist.length && g.phase !== 'cancelled' ? `<section class="card"><h2>Waitlist (${v.waitlist.length})</h2>
+      <ol class="names">${names(v.waitlist, (p) => (p.offered ? ' <span class="tag warn">Spot offered</span>' : ''))}</ol></section>` : ''}`.trim()}</div></div>`;
 }
 
 function renderHome() {
@@ -541,6 +645,8 @@ function renderHome() {
   const confirmedNow = h.sections.some((s) => viewsOf(s).some((v) => v.my && v.my.status === 'confirmed' && (!paidGame || v.game.id === paidGame)));
   if (params.get('paid')) {
     S.paidChecks = (S.paidChecks || 0) + 1;
+    // Stripe's message can be slow, so have the server ask.
+    if (!confirmedNow && paidGame && S.paidChecks % 8 === 1) api('confirm', { game_id: paidGame }).catch(() => {});
     const waited = !confirmedNow && S.paidChecks > 24;   // about a minute
     banner = waited ? `<div class="notice warn"><b>We're still checking your payment.</b> We'll email you when it's settled. If your spot was already gone, your money is returned automatically.</div>`
       : confirmedNow ? `<div class="notice ok"><b>Payment received — you're in!</b></div>`
@@ -564,19 +670,14 @@ function renderHome() {
   const needsTap = h.sections.some((s) => viewsOf(s).some((v) => v.my && ['holding', 'offered'].includes(v.my.status)
     || (v.game.phase === 'open' && !(v.my && ['confirmed', 'waitlisted'].includes(v.my.status)))));
   const ballots = (h.motm_ballots || []).map(ballotHtml).join('');
-  const html = `${topBar()}
+  const html = `${topBar(`<div class="me-line"><span>${esc(h.me.full_name)}</span>${trophyHtml(h.me.badges)}</div>`)}
     ${banner}${adminNote}
-    <div class="me-line">${esc(h.me.full_name)} ${badgeHtml(h.me.badges)}</div>
     ${pendingOther.length ? `<div class="notice info small">Waiting for approval: ${pendingOther.map((m) => esc(m.category)).join(', ')}</div>` : ''}
     ${needsTap ? '' : ballots}
     ${waiting ? pushCard() : ''}
     ${h.sections.map((s) => sectionHtml(s, h.me)).join('')}
     ${needsTap ? ballots : ''}
     ${waiting ? '' : pushCard()}
-    <section class="card small muted"><details data-cat="how"><summary>How it works</summary>
-      First come, first served. Drop before the deadline (shown on your spot) for a full refund; after that you're only refunded if someone takes your spot.
-      If the game is full, join the waitlist for free and we'll notify you if a spot opens.
-    </details></section>
     ${ideaLink()}`;
 
   // Redrawing would interrupt someone reading, scrolling or using a screen reader, so only do it when something changed.
@@ -692,7 +793,7 @@ async function handleAction(act, gameId, btn) {
 function ballotHtml(b) {
   const voted = b.candidates.find((c) => c.id === b.my_vote);
   const list = `<div class="vote-list">${b.candidates.map((c) => `<button class="vote ${c.id === b.my_vote ? 'on' : ''}" aria-pressed="${c.id === b.my_vote}" data-vote="${b.game_id}" data-who="${c.id}">
-      <span>${esc(c.name)} ${badgeHtml(c.badges)}</span>${c.id === b.my_vote ? '<span class="tick">✓</span>' : ''}</button>`).join('')}</div>`;
+      <span>${esc(c.name)} ${trophyHtml(c.badges)}</span>${c.id === b.my_vote ? '<span class="tick">✓</span>' : ''}</button>`).join('')}</div>`;
   return `<section class="card ballot">
     <div class="kicker">⭐ Vote · Man of the Match</div>
     <h2>${esc(b.category)} · ${esc(dayOf(b.kickoff_at))}</h2>
@@ -782,7 +883,7 @@ async function enablePush() {
 const renderHistory = () => showPage('my_history', historyHtml);
 function historyHtml(d) {
   const label = { confirmed: 'Played', dropped: 'Dropped', removed: 'Removed', cancelled: 'Cancelled', expired: 'Not completed', holding: 'Paying', offered: 'Offered', waitlisted: 'Waitlist' };
-  const kind = { authorized: 'Card hold', charged: 'Charged', captured: 'Charged', released: 'Hold released', refunded: 'Refunded' };
+  const kind = { authorized: 'Card hold', charged: 'Charged', captured: 'Charged', released: 'Hold released', refunded: 'Refunded', refund_failed: 'Refund came back' };
   return `${topBar()}
     <h1 class="section-title">My games and payments</h1>
     <section class="card"><h2>Games</h2>
@@ -852,6 +953,7 @@ async function ideaList() {
 const payTag = (r) => ({
   authorized: '<span class="tag">Held</span>', captured: '<span class="tag">Paid</span>', manual: '<span class="tag grey">Added</span>',
   refund_pending: '<span class="tag warn">Refunding</span>', refunded: '<span class="tag grey">Refunded</span>',
+  refund_failed: '<span class="tag warn">Refund came back</span>',
   released: '<span class="tag grey">Released</span>', none: '',
 }[r.pay_state] || '');
 const phaseText = (g) => (g.is_test && g.phase === 'open') ? 'Test game · open until you close it' : ({ upcoming: `Opens ${whenDay(g.opens_at)}`, open: `Open until ${whenOf(g.closes_at)}`, closed: 'Sign-ups closed', done: 'Finished', cancelled: 'Cancelled' }[g.phase]);
@@ -929,13 +1031,15 @@ async function adminGame(shell, gameId) {
   const waiting = regs.filter((r) => ['waitlisted', 'offered'].includes(r.status) && !r.reserved_by);
   const m = b.motm || {};
   const gone = regs.filter((r) => !['confirmed', 'holding', 'waitlisted', 'offered'].includes(r.status));
+  const paidBack = (r) => (r.refund_owed > 0 ? `<button class="mini" data-settle="${r.id}" data-name="${esc(r.name || r.email)}">Refund came back: paid?</button>` : '');
   const statusTag = (r) => r.status === 'holding' ? '<span class="tag warn">Paying…</span>'
-    : r.status === 'offered' && r.reserved_by ? `<span class="tag warn">${r.reserved_by === 'motm' ? '🏆 Saved' : 'Saved'}</span>`
+    : r.status === 'offered' && r.reserved_by ? `<span class="tag warn">${r.reserved_by === 'motm' ? '🏆 Saved' : r.reserved_by === 'card' ? 'Paying again' : 'Saved'}</span>`
     : r.status === 'offered' ? '<span class="tag warn">Offered</span>' : payTag(r);
   // Each row shows the name and payment. The arrows only appear after "Reorder", so names have room on a phone.
   const row = (r, i, last) => `<div class="row-item">
       <div class="who"><b>${i + 1}. ${esc(r.name || r.email)} ${badgeHtml(r.badges)}</b><span>${r.status === 'offered' && r.reserved_by ? `Unpaid · due ${esc(whenOf(r.offer_expires_at))}` : esc(r.email)}</span></div>
       ${statusTag(r)}
+      ${paidBack(r)}
       ${S.reorder === gameId ? `<button class="mini" data-move="up" data-id="${r.id}" aria-label="Move ${esc(r.name || r.email)} up" ${i ? '' : 'disabled'}>↑</button><button class="mini" data-move="down" data-id="${r.id}" aria-label="Move ${esc(r.name || r.email)} down" ${last ? 'disabled' : ''}>↓</button>`
         : `<button class="mini" data-person="${r.id}" aria-label="Options for ${esc(r.name || r.email)}">•••</button>`}
     </div>`;
@@ -947,7 +1051,7 @@ async function adminGame(shell, gameId) {
     <section class="card"><h2>${esc(g.category)} ${badgeHtml([g.badge])}</h2>
       <p style="margin:0"><b>${esc(longDay(g.kickoff_at))}</b> · ${esc(timeOf(g.kickoff_at))} · ${esc(g.location)}</p>
       <p class="muted small" style="margin:4px 0 0">${esc(phaseText(g))}${g.is_test ? ' · drop any time for a refund' : ` · drop deadline ${esc(whenOf(g.drop_deadline_at))}`}</p></section>
-    ${b.failed_tasks ? `<div class="notice warn">${b.failed_tasks} payment action(s) failed. Check your Stripe dashboard.</div>` : ''}
+    ${b.failed_tasks ? `<div class="notice warn">${b.failed_tasks} payment action(s) keep failing. The app tries again every hour. Your Stripe dashboard shows why. <button class="mini" id="retry-pay">Try now</button></div>` : ''}
     <div class="stats">
       <div class="stat"><b>${g.spots_taken}/${g.max_players}</b><span>Spots taken</span></div>
       <div class="stat"><b>${g.waitlist_count}</b><span>Waitlist</span></div>
@@ -960,13 +1064,15 @@ async function adminGame(shell, gameId) {
     </div>` : ''}
     ${['open', 'upcoming'].includes(g.phase) ? '<button class="btn secondary" id="share" style="margin-bottom:14px">Share in the group chat</button>' : ''}
     ${listCard('Playing', playing, 'No one yet.')}
-    ${listCard('Waitlist', waiting, 'Empty.')}
+    ${waiting.length ? listCard('Waitlist', waiting, '') : ''}
     ${m.state && m.state !== 'skipped' ? `<section class="card"><h2>🏆 Man of the Match</h2>
       <p class="muted small" style="margin-top:0">${m.state === 'open' ? `Voting open until ${esc(whenDay(m.closes_at))}` : 'Voting closed'} · ${m.voters} of ${m.players} players voted</p>
       ${m.tally.length ? m.tally.map((t) => `<div class="row-item"><div class="who"><b>${esc(t.name)}</b></div>${t.winner ? '<span class="tag">Winner</span>' : ''}<b>${t.votes}</b></div>`).join('') : '<p class="muted">No votes yet.</p>'}
     </section>` : ''}
     ${gone.length ? `<section class="card"><details><summary>Dropped / removed (${gone.length})</summary>
-      ${gone.map((r) => `<div class="row-item"><div class="who"><b>${esc(r.name || r.email)}</b><span>${esc(r.status)}${r.late_drop_refund ? ` · late drop, refund ${esc(r.late_drop_refund)}` : ''}</span></div>${payTag(r)}</div>`).join('')}
+      ${gone.map((r) => `<div class="row-item"><div class="who"><b>${esc(r.name || r.email)}</b><span>${esc(r.status)}${r.late_drop_refund ? ` · late drop, refund ${esc(r.late_drop_refund)}` : ''}</span></div>${payTag(r)}
+        ${['authorized', 'captured'].includes(r.pay_state) ? `<button class="mini" data-refund="${r.id}" data-name="${esc(r.name || r.email)}">Refund</button>` : ''}
+        ${paidBack(r)}</div>`).join('')}
     </details></section>` : ''}
     ${!['cancelled', 'done'].includes(g.phase) ? `<section class="card"><h2>Change this game</h2>
       <p class="muted small">Everyone on the list is told if you change the place or time.</p>
@@ -1024,6 +1130,17 @@ async function adminGame(shell, gameId) {
       await rpc('admin_remove', { p_reg: r.id, p_refund: choice === 'refund' }); kick(); toast(`${name} removed`); await again();
     });
   });
+  const refundButton = (attr, fn, title, text, yes) => app.querySelectorAll(`[data-${attr}]`).forEach((el) => {
+    el.onclick = () => once(el, async () => {
+      const ok = await modal({ title: title(el.dataset.name), text, buttons: [{ label: yes, cls: 'dark', value: true }, { label: 'Cancel', cls: 'secondary', value: false }] });
+      if (!ok) return;
+      await rpc(fn, { p_reg: Number(el.dataset[attr]) }); kick(); toast('Done'); await again();
+    });
+  });
+  refundButton('refund', 'admin_refund', (n) => `Refund ${n}?`, 'Their full payment goes back to their card.', 'Refund');
+  refundButton('settle', 'admin_settle_refund', (n) => `Have you paid ${n} back?`, 'Their bank refused the refund. Confirm once you have paid them another way.', 'Yes, paid back');
+  const retry = document.getElementById('retry-pay');
+  if (retry) retry.onclick = () => once(retry, async () => { await rpc('admin_retry_payments', {}); kick(); toast('Trying again now'); });
   const share = document.getElementById('share');
   if (share) share.onclick = async () => {
     const left = Math.max(0, g.max_players - g.spots_taken);
@@ -1087,6 +1204,20 @@ async function adminGame(shell, gameId) {
   });
 }
 
+const inviteText = (i) => `${i.name ? i.name.split(' ')[0] + ', you' : 'You'}'re invited to play with Midwest FC ⚽ Join with your personal link: ${location.origin}/#/join/${i.token}\n\nIt only works for you, once, until ${dayOf(i.expires_at)}.`;
+
+// "Sam Rivera (312) 555-0142" → name and number, in either order.
+function readInvite(line) {
+  line = line.replace(/[\u2010-\u2015\u2212]/g, '-').replace(/[\u00a0\u2000-\u200f\u202a-\u202f\u2060-\u206f\ufeff]/g, ' ')
+    .replace(/\b(mobile|cell|phone|tel|home|work)\s*:/gi, ' ').trim();
+  const foreign = /\(?\+\s*[2-9][\d\s().-]{6,}\d/g, us = /(?<![\d+])(?:\(?\+?1\)?[\s.-]*)?\(?[2-9]\d{2}\)?[\s.-]*\d{3}[\s.-]*\d{4}(?!\d)/g;
+  const found = line.match(foreign) || line.match(us) || [];
+  if (found.length > 1) throw new Error('Put each number on its own line.');
+  if (!found.length) return { name: null, phone: line };
+  const name = line.replace(found[0], ' ').replace(/[,;:/\t]+/g, ' ').replace(/^[\s()-]+|[\s(-]+$/g, '').replace(/\s+/g, ' ');
+  return { name: name || null, phone: found[0] };
+}
+
 async function adminMembers(shell) {
   const here = location.hash;
   const d = await rpc('admin_members');
@@ -1094,36 +1225,113 @@ async function adminMembers(shell) {
   const cats = d.categories;
   const catName = Object.fromEntries(cats.map((c) => [c.id, c.name]));
   const catBadge = Object.fromEntries(cats.map((c) => [c.id, c.badge]));
-  const requests = [];
-  d.people.forEach((p) => Object.entries(p.memberships).forEach(([cid, m]) => { if (m.status === 'pending' && catName[cid]) requests.push({ p, cid, at: m.requested_at }); }));
+  const requests = [];   // one per person, with every group they are waiting for
+  d.people.forEach((p) => {
+    const waiting = cats.map((c) => c.id).filter((cid) => (p.memberships[cid] || {}).status === 'pending');
+    if (waiting.length) requests.push({ p, cids: waiting, at: p.memberships[waiting[0]].requested_at });
+  });
   requests.sort((a, b) => new Date(a.at) - new Date(b.at));
+  // Shows the list and the counts again, unless the organizer has gone to another page.
+  const again = async () => { await fetchHome(); if (!movedOn(here)) await renderAdmin('members'); };
+  // What they were typing in the invite box survives when the list is drawn again.
+  const draft = S.inviteDraft || { text: '', groups: cats.slice(0, 1).map((c) => c.id) };
+  const everyone = d.people.filter((p) => p.name || p.is_admin || p.blocked || Object.keys(p.memberships).length);   // not those still joining
   const approvedBadges = (p) => badgeHtml(cats.filter((c) => (p.memberships[c.id] || {}).status === 'approved').map((c) => c.badge));
   app.innerHTML = shell(`
     <section class="card"><h2>Requests (${requests.length})</h2>
       ${requests.length ? requests.map((r) => `<div class="row-item">
-        <div class="who"><b>${esc(r.p.name || '(no name yet)')}</b><span>${esc(r.p.email)}${r.p.phone ? ' · ' + esc(r.p.phone) : ''}</span>
-          <span>Wants to join <b>${esc(catName[r.cid])}</b> · ${esc(dayOf(r.at))}</span></div>
-        <button class="mini ok" data-mem="${r.p.id}" data-cat="${r.cid}" data-st="approved">Approve</button>
-        <button class="mini bad" data-mem="${r.p.id}" data-cat="${r.cid}" data-st="declined">Decline</button></div>`).join('')
+        <div class="who"><b>${esc(r.p.name || '(no name yet)')}</b>
+          ${r.p.phone ? `<a class="phone" href="tel:${esc(r.p.phone)}">${esc(showPhone(r.p.phone))}</a>` : ''}
+          <span class="wrap">${!r.p.invited ? 'Joined before invitations' : r.p.invited.phone === r.p.phone
+            ? `<span class="tag">✓ Typed the number you invited</span>${r.p.invited.name ? `<br>You invited: <b>${esc(r.p.invited.name)}</b>` : ''}`
+            : `<span class="tag bad">Different number</span> You invited <b>${esc(showPhone(r.p.invited.phone))}</b>${r.p.invited.name ? ` as <b>${esc(r.p.invited.name)}</b>` : ''}`}</span>
+          <span>${esc(r.p.email)}</span>
+          <span class="wrap">Wants to join <b>${r.cids.map((c) => esc(catName[c])).join(' and ')}</b> · ${esc(dayOf(r.at))}</span></div>
+        <div class="stack-mini"><button class="mini ok" data-mem="${r.p.id}" data-cats="${r.cids.map(esc).join(' ')}" data-st="approved">Approve</button>
+        <button class="mini bad" data-mem="${r.p.id}" data-cats="${r.cids.map(esc).join(' ')}" data-st="declined">Decline</button></div></div>`).join('')
         : '<p class="muted">No requests waiting.</p>'}
+      ${requests.length ? '<p class="muted small">Not sure who it is? Tap the number to call them before you approve.</p>' : ''}
     </section>
-    <section class="card"><h2>Everyone (${d.people.length})</h2>
+    <form class="card" id="invite"><h2>Invite players</h2>
+      <p class="muted small" style="margin-top:0">One mobile number per line. Add a name if you like. Each gets a personal link that you send from your own phone.</p>
+      <textarea id="nums" rows="3" required aria-label="Mobile numbers, one per line" placeholder="Sam Rivera (312) 555-0142&#10;312-555-0143">${esc(draft.text)}</textarea>
+      <div class="inline-checks">${cats.map((c) => `<label class="check"><input type="checkbox" name="cat" value="${esc(c.id)}" ${draft.groups.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>
+      <button class="btn dark" type="submit">Make the links</button>
+      <div class="err" role="alert"></div>
+    </form>
+    ${d.invites.length ? `<section class="card" id="invites"><h2>Invited, not joined yet (${d.invites.length})</h2>
+      ${d.invites.map((i) => `<div class="invite"><div class="row-item"><div class="who"><b>${esc(i.name || showPhone(i.phone))}</b>
+          <span>${i.name ? esc(showPhone(i.phone)) + ' · ' : ''}${i.categories.map((c) => esc(catName[c] || c)).join(', ')}</span>
+          <span class="wrap">${i.state !== 'ok' ? `<span class="tag bad">${i.state === 'expired' ? 'Expired' : 'Locked'}</span>` : i.sent_at || i.started ? `<span class="tag">${i.started ? 'Started joining' : 'Sent'}</span>` : '<span class="tag warn">Not sent</span>'}
+          ${i.state === 'ok' ? `until ${esc(dayOf(i.expires_at))}` : 'link no longer works'}</span></div>
+          <button class="mini bad" data-uninvite="${i.id}" aria-label="Cancel this invitation">✕</button></div>
+        <div class="send-row">${i.state === 'ok' ? `<a class="mini" data-sent="${i.id}" target="_blank" rel="noopener" href="https://wa.me/${esc(i.phone.slice(1))}?text=${esc(encodeURIComponent(inviteText(i)))}">WhatsApp</a>
+          <a class="mini" data-sent="${i.id}" href="sms:${esc(i.phone)}?&amp;body=${esc(encodeURIComponent(inviteText(i)))}">Text</a>
+          <button class="mini" data-copy="${i.id}">Copy</button>` : `<button class="mini" data-renew="${i.id}">Make a new link</button>`}</div></div>`).join('')}
+    </section>` : ''}
+    <section class="card"><h2>Everyone (${everyone.length})</h2>
       <div class="filters">${['all', ...cats.map((c) => c.id)].map((f) => `<button class="chip ${f === 'all' ? 'on' : ''}" data-filter="${f}">${f === 'all' ? 'All' : esc(catName[f])}</button>`).join('')}</div>
-      <input type="text" id="q" placeholder="Search name or email" style="margin:8px 0">
-      <div id="pl">${d.people.map((p) => `<div class="person" data-q="${esc(((p.name || '') + ' ' + p.email).toLowerCase())}"
+      <input type="text" id="q" placeholder="Search name, number or email" style="margin:8px 0">
+      <div id="pl">${everyone.map((p) => `<div class="person" data-q="${esc(`${p.name || ''} ${(p.invited || {}).name || ''} ${p.email} ${p.phone || ''} ${showPhone(p.phone)}`.toLowerCase())}"
           data-cats="${cats.filter((c) => (p.memberships[c.id] || {}).status === 'approved').map((c) => c.id).join(' ')}">
         <div class="row-item"><div class="who"><b>${esc(p.name || '(no name yet)')} ${approvedBadges(p)}${p.is_admin ? ' <span class="tag">Organizer</span>' : ''}${p.blocked ? ' <span class="tag bad">Blocked</span>' : ''}</b>
-          <span>${esc(p.email)}${p.phone ? ' · ' + esc(p.phone) : ''} · ${p.games_played} game(s)</span></div>
+          <span>${p.phone ? esc(showPhone(p.phone)) + ' · ' : ''}${esc(p.email)} · ${p.games_played} game(s)</span>
+          ${p.invited && p.invited.name && p.invited.name !== p.name ? `<span>Invited as <b class="inline">${esc(p.invited.name)}</b></span>` : ''}</div>
           <button class="mini" data-more="${p.id}">Manage</button></div>
       </div>`).join('')}</div>
     </section>`);
 
   app.querySelectorAll('[data-mem]').forEach((el) => {
     el.onclick = async () => {
-      try { await rpc('admin_set_membership', { p_user: el.dataset.mem, p_category: el.dataset.cat, p_status: el.dataset.st }); kick();
-        toast(el.dataset.st === 'approved' ? 'Approved ✓ — they\'ve been emailed' : 'Declined'); await fetchHome(); if (!movedOn(here)) adminMembers(shell); } catch (e) { toast(e.message); }
+      const approve = el.dataset.st === 'approved', r = requests.find((x) => x.p.id === el.dataset.mem);
+      if (!approve && !await modal({ title: `Decline ${r.p.name || r.p.email}?`, text: `${esc(showPhone(r.p.phone))}<br>You can still approve them later under Everyone.`,
+        buttons: [{ label: 'Decline', cls: 'danger', value: true }, { label: 'Go back', cls: 'secondary', value: false }] })) return;
+      await once(el, async () => {
+        for (const c of r.cids) await rpc('admin_set_membership', { p_user: r.p.id, p_category: c, p_status: el.dataset.st });
+        kick(); toast(approve ? 'Approved ✓ They\'ve been emailed' : 'Declined'); await again();
+      });
     };
   });
+  const byId = (id) => d.invites.find((i) => String(i.id) === id);
+  const inviteForm = document.getElementById('invite');
+  inviteForm.oninput = () => { S.inviteDraft = { text: inviteForm.nums.value, groups: [...inviteForm.querySelectorAll('input[name=cat]:checked')].map((x) => x.value) }; };
+  inviteForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const err = inviteForm.querySelector('.err'), box = inviteForm.nums, b = inviteForm.querySelector('button');
+    const groups = [...inviteForm.querySelectorAll('input[name=cat]:checked')].map((x) => x.value);
+    if (!groups.length) { err.textContent = 'Choose at least one game group.'; return; }
+    b.disabled = true; err.textContent = '';
+    const problems = [], left = [];
+    let made = 0, offline = false;
+    for (const line of box.value.split('\n').map((l) => l.trim()).filter(Boolean)) {
+      if (offline) { left.push(line); continue; }
+      try { const { name, phone } = readInvite(line); await rpc('admin_invite', { p_phone: phone, p_name: name, p_categories: groups }); made++; }
+      catch (x) { left.push(line); offline = Boolean(x.network); problems.push(offline ? x.message : `${line}: ${x.message}`); }
+    }
+    S.inviteDraft = { text: left.join('\n'), groups };
+    if (made) toast(`${made} link${made === 1 ? '' : 's'} ready to send`);
+    try { if (made && !movedOn(here)) await adminMembers(shell); } catch {}
+    const f = document.getElementById('invite');
+    if (!f) return;
+    f.nums.value = left.join('\n'); f.querySelector('button').disabled = false; f.querySelector('.err').textContent = problems.join(' · ');
+    if (made) document.getElementById('invites')?.scrollIntoView({ block: 'start' });
+  };
+  const sent = (id) => rpc('admin_invite_sent', { p_invite: Number(id) }).then(() => { const t = app.querySelector(`[data-uninvite="${id}"]`)?.closest('.row-item').querySelector('.tag'); if (t) { t.className = 'tag'; t.textContent = 'Sent'; } }).catch(() => {});
+  app.querySelectorAll('[data-sent]').forEach((el) => { el.addEventListener('click', () => sent(el.dataset.sent)); });
+  app.querySelectorAll('[data-copy]').forEach((el) => { el.onclick = async () => {
+    try { await navigator.clipboard.writeText(inviteText(byId(el.dataset.copy))); toast('Copied. Paste it in a message to this person only.'); sent(el.dataset.copy); }
+    catch { toast('Couldn\'t copy. Use WhatsApp or Text instead.'); }
+  }; });
+  app.querySelectorAll('[data-renew]').forEach((el) => { el.onclick = async () => {
+    const i = byId(el.dataset.renew);
+    try { await rpc('admin_invite', { p_phone: i.phone, p_name: i.name, p_categories: i.categories }); toast('New link ready to send'); if (!movedOn(here)) await adminMembers(shell); } catch (e) { toast(e.message, 5000); }
+  }; });
+  app.querySelectorAll('[data-uninvite]').forEach((el) => { el.onclick = async () => {
+    const i = byId(el.dataset.uninvite);
+    if (!await modal({ title: 'Cancel this invitation?', text: `The link for ${esc(i.name || showPhone(i.phone))} will stop working.`,
+      buttons: [{ label: 'Cancel invitation', cls: 'danger', value: true }, { label: 'Keep it', cls: 'secondary', value: false }] })) return;
+    try { await rpc('admin_invite_cancel', { p_invite: i.id }); toast('Invitation cancelled'); if (!movedOn(here)) await adminMembers(shell); } catch (e) { toast(e.message, 5000); }
+  }; });
   const filterAndSearch = () => {
     const q = document.getElementById('q').value.toLowerCase();
     const f = app.querySelector('.chip.on').dataset.filter;
@@ -1145,15 +1353,21 @@ async function adminMembers(shell) {
       });
       if (!isMe) buttons.push({ label: p.is_admin ? 'Remove as organizer' : 'Make organizer', cls: 'secondary', value: ['org', !p.is_admin] });
       if (!isMe && !p.is_admin) buttons.push({ label: p.blocked ? 'Unblock' : 'Block', cls: p.blocked ? 'secondary' : 'danger', value: ['block', !p.blocked] });
+      buttons.push({ label: 'Change mobile number', cls: 'secondary', value: ['phone'] });
       buttons.push({ label: 'Close', cls: 'secondary', value: null });
       const statusLine = cats.map((c) => `${esc(c.name)}: <b>${esc((p.memberships[c.id] || {}).status || 'not a member')}</b>`).join('<br>');
-      const choice = await modal({ title: p.name || p.email, text: `${esc(p.email)}<br>${statusLine}`, buttons });
+      const choice = await modal({ title: p.name || p.email, text: `${esc(p.email)}${p.phone ? '<br>' + esc(showPhone(p.phone)) : ''}${p.invited && p.invited.name ? `<br>Invited as <b>${esc(p.invited.name)}</b>` : ''}<br>${statusLine}`, buttons });
       if (!choice) return;
       try {
-        if (choice[0] === 'org') await rpc('admin_set_organizer', { p_user: p.id, p_on: choice[1] });
+        if (choice[0] === 'phone') {
+          const f = await modal({ title: `New number for ${p.name || p.email}`, html: '<form class="stack-form"><label for="np">Mobile number</label><input id="np" name="phone" type="tel" placeholder="(555) 123-4567"></form>',
+            buttons: [{ label: 'Save', cls: 'dark', value: true }, { label: 'Cancel', cls: 'secondary', value: false }] });
+          if (!f || !f.phone) return;
+          await rpc('admin_set_phone', { p_user: p.id, p_phone: f.phone });
+        } else if (choice[0] === 'org') await rpc('admin_set_organizer', { p_user: p.id, p_on: choice[1] });
         else if (choice[0] === 'block') await rpc('admin_block', { p_user: p.id, p_blocked: choice[1] });
         else await rpc('admin_set_membership', { p_user: p.id, p_category: choice[1], p_status: choice[0] });
-        kick(); toast('Updated'); await fetchHome(); if (!movedOn(here)) adminMembers(shell);
+        kick(); toast('Updated'); await again();
       } catch (e) { toast(e.message, 5000); }
     };
   });

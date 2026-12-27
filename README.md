@@ -33,6 +33,7 @@ and download payment history.
 - **Data and rules:** Supabase Postgres (`supabase/schema.sql`). All game rules live in database functions. Every
   table is locked with row-level security, so the site can only call those functions.
 - **Payments:** card holds before the drop deadline, captured at the deadline; refunds and releases happen automatically.
+- **Access:** invite-only by mobile number, at no cost: the organizer sends each person a single-use link from their own phone.
 - **Sign-in:** passwordless email codes (Supabase Auth).
 - **Rules:** the confirmed game rules are in [`docs/game-rules.md`](docs/game-rules.md).
 - **Cost:** about $0 a month on free tiers. Players cover Stripe's fee in the $8.05 price.

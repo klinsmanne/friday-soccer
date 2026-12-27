@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import { verifyWebhook, stripeMode } from '../src/stripe.js';
 import { generateVapidKeys, vapidAuthHeader } from '../src/push.js';
-import { sendEmails, makeReplyReader, buildMessage } from '../src/mail.js';
+import { sendEmails, makeReplyReader, buildMessage, emailHtml } from '../src/mail.js';
 
+const b64 = (x) => Buffer.from(x).toString('base64');
 let passed = 0;
 const ok = (name) => { passed++; console.log('ok -', name); };
 
@@ -42,7 +43,7 @@ function fakeSmtp(script) {
   let pending = ['220 smtp.gmail.com ESMTP ready\r\n'];
   let waiters = [];
   const push = (s) => { if (waiters.length) waiters.shift()({ value: new TextEncoder().encode(s), done: false }); else pending.push(s); };
-  let inData = false, dataBuf = '';
+  let inData = false, dataBuf = '', answer = '';
   return {
     written,
     connect(addr, opts) {
@@ -52,13 +53,13 @@ function fakeSmtp(script) {
           const s = new TextDecoder().decode(bytes);
           if (inData) {
             dataBuf += s;
-            if (dataBuf.endsWith('\r\n.\r\n')) { written.push({ data: dataBuf }); inData = false; dataBuf = ''; push('250 2.0.0 OK queued\r\n'); }
+            if (dataBuf.endsWith('\r\n.\r\n')) { written.push({ data: dataBuf }); inData = false; dataBuf = ''; push(`${answer}\r\n`); }
             return;
           }
           const line = s.replace(/\r\n$/, '');
           written.push(line);
           const reply = script(line);
-          if (reply === '354') { inData = true; push('354 Go ahead\r\n'); return; }
+          if (reply && reply.startsWith('354')) { inData = true; answer = reply.slice(4) || '250 2.0.0 OK queued'; push('354 Go ahead\r\n'); return; }
           if (reply) push(reply + '\r\n');
         } }) },
         readable: { getReader: () => ({ read: () => pending.length
@@ -96,6 +97,26 @@ function fakeSmtp(script) {
   assert.match(data, /Subject: =\?UTF-8\?B\?/); ok('subject encoded for emoji');
   const bad = await sendEmails({ GMAIL_USER: 'x', GMAIL_APP_PASSWORD: '' }, smtp.connect, [{ to: 'a', subject: 'b', text: 'c' }]);
   assert.equal(bad[0].notConfigured, true); ok('no crash when email is not set up yet');
+}
+
+// --- One refused email must not hold up the rest ---
+{
+  let n = 0;
+  const smtp = fakeSmtp((l) => l.startsWith('EHLO') ? '250 ok' : l === 'AUTH LOGIN' ? '334 x' : l === 'DATA' ? (n++ ? '354' : '354 550 5.7.1 refused')
+    : /^(MAIL|RCPT)/.test(l) ? '250 ok' : l === 'QUIT' ? '221 bye' : l === b64('p') ? '235 ok' : '334 x');
+  const res = await sendEmails({ GMAIL_USER: 'u@x.com', GMAIL_APP_PASSWORD: 'p' }, smtp.connect, ['a', 'b', 'c'].map((x) => ({ to: `${x}@x.com`, subject: 's', text: 't' })));
+  assert.deepEqual(res.map((r) => r.ok), [false, true, true]); ok('email: one refused message does not stop the others');
+}
+
+// --- Emails: plain text and a designed version, with typed text kept as text ---
+{
+  const html = emailHtml({ name: '<img src=x>', title: 'A & B', body: 'Line 1\n<script>x</script>', button: 'Sign up', url: 'https://soccer.example' });
+  assert.ok(!/<img|<script/.test(html) && html.includes('Line 1<br>&lt;script&gt;')); ok('email: typed text stays text');
+  const raw = buildMessage({ from: 'a@x.com', fromName: 'Midwest FC', to: 'p@x.com', subject: 'Hi', text: 'plain ⚽', html });
+  const edge = /boundary="([^"]+)"/.exec(raw)[1];
+  const parts = raw.split(`--${edge}`).slice(1, 3).map((p) => Buffer.from(p.split('\r\n\r\n')[1], 'base64').toString());
+  assert.deepEqual(parts, ['plain ⚽', html]); assert.ok(raw.endsWith(`--${edge}--`)); ok('email: both versions arrive whole');
+  assert.ok(raw.split('\r\n').every((l) => l.length <= 998 && !l.startsWith('.')));
 }
 
 // --- Worker: sign-up creates a correct Stripe checkout ---
@@ -170,6 +191,84 @@ function fakeSmtp(script) {
   assert.equal(pushes, 1); ok('retrying an email does not buzz the phone again');
   await processTasks(env);
   assert.equal(results[0].p_ok, true); ok('a payment page left over from test mode is not a payment problem');
+}
+
+// --- Money and messages when something else is broken ---
+{
+  // Gmail accepts the connection and then goes quiet.
+  const stuck = () => ({ writable: new WritableStream(), readable: new ReadableStream(), close: () => new Promise(() => {}) });
+  const r = await sendEmails({ GMAIL_USER: 'x@y.z', GMAIL_APP_PASSWORD: 'p' }, stuck, [{ to: 'a@b.co', subject: 's', text: 't' }], 20);
+  assert.match(r[0].error, /stopped answering/); ok('a silent email server does not hold up everything else');
+
+  const { default: worker } = await import('../src/worker.js');
+  const { ensureSetup, processTasks } = await import('../src/tick.js');
+  const token = `h.${Buffer.from(JSON.stringify({ sub: 'u1', amr: [{ method: 'otp' }] })).toString('base64url')}.s`;
+  const env = { SUPABASE_URL: 'https://db.example', SUPABASE_ANON_KEY: 'pk', SUPABASE_SERVICE_KEY: 'sb_secret_x', STRIPE_SECRET_KEY: 'sk_test_x', SITE_URL: 'https://soccer.example' };
+  const k = await generateVapidKeys(), url = 'https://soccer.example/api/stripe-webhook';
+  const secrets = { vapid_public: k.publicKey, vapid_private_jwk: k.privateJwk, stripe_webhook_test: JSON.stringify({ id: 'we_1', secret: 'whsec_t', url }) };
+  const done = [];   // what was sent to the database and to Stripe
+  globalThis.fetch = async (u, init = {}) => {
+    u = String(u);
+    const j = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
+    if (u.endsWith('/auth/v1/user')) return j({ id: 'u1' });
+    if (u.includes('/rpc/')) {
+      const fn = u.split('/').pop(), args = JSON.parse(init.body || '{}');
+      done.push([fn, args]);
+      if (fn === 'get_secret') return j(secrets[args.p_key]);
+      if (fn === 'open_session') return j(args.p_user === 'u1' && args.p_game === 7 ? 'cs_1' : null);
+      if (fn === 'take_tasks') return j([{ id: 5, kind: 'release_or_refund', payment_intent_id: 'pi_2', attempts: 0 }]);
+      return j(['take_outbox', 'expiring_sessions'].includes(fn) ? [] : null);
+    }
+    done.push([`${init.method || 'GET'} ${new URL(u).pathname}`, decodeURIComponent(init.body || '')]);
+    if (u.endsWith('/checkout/sessions/cs_1')) return j({ id: 'cs_1', status: 'complete', payment_intent: 'pi_1', metadata: { registration_id: '42' } });
+    if (u.endsWith('/payment_intents/pi_1')) return j({ id: 'pi_1', status: 'requires_capture', amount: 805 });
+    if (u.endsWith('/payment_intents/pi_2')) return j({ id: 'pi_2', status: 'succeeded', amount: 805 });
+    if (u.endsWith('/webhook_endpoints/we_1') && /refund\.failed/.test(decodeURIComponent(init.body))) return j({ error: { message: 'Invalid enabled_events' } }, 400);
+    if (u.endsWith('/refunds')) return j({ id: 're_1', status: 'failed', amount: 805, failure_reason: 'unknown' });
+    return j({});
+  };
+  const called = (fn) => done.filter(([f]) => f === fn).map(([, a]) => a);
+
+  const back = await worker.fetch(new Request('https://soccer.example/api/confirm', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: '{"game_id":7}' }), env, { waitUntil() {} });
+  assert.equal(back.status, 200);
+  assert.deepEqual(called('payment_completed'), [{ p_session: 'cs_1', p_reg: 42, p_pi: 'pi_1', p_amount: 805, p_captured: false }]);
+  ok('coming back from paying confirms the spot even if Stripe\'s message is late');
+  const noone = await worker.fetch(new Request('https://soccer.example/api/confirm', { method: 'POST', body: '{"game_id":7}' }), env, { waitUntil() {} });
+  assert.equal(noone.status, 401); ok('…only for someone signed in');
+
+  await ensureSetup(env);
+  assert.match(called('POST /v1/webhook_endpoints/we_1')[0], /refund\.failed/);
+  assert.match(called('POST /v1/webhook_endpoints/we_1')[1], /charge\.refund\.updated/); // this Stripe doesn't know refund.failed
+  assert.equal(JSON.parse(called('set_secret')[0].p_value).secret, 'whsec_t');
+  ok('Stripe is asked to tell us about returned refunds, and its signing secret is kept');
+
+  const payload = JSON.stringify({ type: 'charge.refund.updated', data: { object: { id: 're_9', payment_intent: 'pi_9', status: 'failed', failure_reason: 'lost_or_stolen_card' } } });
+  const t = Math.floor(Date.now() / 1000), key = await crypto.subtle.importKey('raw', new TextEncoder().encode('whsec_t'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${t}.${payload}`))).toString('hex');
+  await worker.fetch(new Request(url, { method: 'POST', body: payload, headers: { 'Stripe-Signature': `t=${t},v1=${mac}` } }), env, { waitUntil() {} });
+  assert.deepEqual(called('refund_failed'), [{ p_refund: 're_9', p_pi: 'pi_9', p_reason: 'lost_or_stolen_card' }]);
+  assert.equal(called('webhook_seen').length, 1); ok('a refund the bank sent back is recorded');
+
+  await processTasks(env);
+  assert.equal(called('task_done').at(-1).p_ok, false); ok('a refund Stripe refuses straight away is tried again, not marked as done');
+
+  // Stripe goes quiet, or refuses to close a page that can still be paid.
+  const { runTick } = await import('../src/tick.js');
+  const real = globalThis.fetch, setMode = (mode) => { globalThis.fetch = async (u, init = {}) => {
+    if (String(u).endsWith('/rpc/expiring_sessions')) return new Response('["cs_a","cs_b"]');
+    if (!/checkout\/sessions\/cs_[ab]/.test(String(u))) return real(u, init);
+    done.push(['asked', u]);
+    if (mode === 'silent') return new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)));
+    return init.method === 'POST' ? new Response('{"error":{"message":"no"}}', { status: 400 }) : new Response('{"id":"cs_a","status":"open"}');
+  }; };
+  const log = console.error; console.error = () => {};
+  const keepAlive = setTimeout(() => {}, 5000);
+  setMode('silent'); await runTick({ ...env, STRIPE_WAIT_MS: 20 }, () => {});
+  assert.equal(called('asked').length, 1); assert.deepEqual(called('tick_db').at(-1), { p_ask_first: true });
+  ok('a silent Stripe does not stop the every-minute job');
+  setMode('refuses'); await runTick(env, () => {});
+  console.error = log; clearTimeout(keepAlive);
+  assert.equal(called('session_closed').length, 0); ok('a page that can still be paid is not treated as closed');
 }
 
 console.log(`\n${passed} server checks passed`);

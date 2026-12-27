@@ -26,7 +26,7 @@ export async function stripe(env, method, path, params, idempotencyKey) {
     body = encode(params);
   }
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
-  const res = await fetch(`https://api.stripe.com/v1${path}`, { method, headers, body });
+  const res = await fetch(`https://api.stripe.com/v1${path}`, { method, headers, body, signal: AbortSignal.timeout(Number(env.STRIPE_WAIT_MS) || 8000) });
   const data = await res.json();
   if (!res.ok) {
     const e = data.error || {};

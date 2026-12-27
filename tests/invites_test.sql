@@ -184,4 +184,15 @@ select pg_temp.as_user(1);
 select pg_temp.refused($$select admin_set_membership(pg_temp.u(10), 'friday', 'approved')$$, 'and the old account cannot be let back in beside the new one');
 select pg_temp.check((select count(*) = 1 from profiles where phone = '+13125550010' and in_club(id)), 'one number, one person');
 select pg_temp.check(norm_phone('+44 (0)7700 900123') = '+447700900123' and norm_phone('(+1) 312 555 0201') = '+13125550201', 'international ways of writing a number work');
+
+-- A name can't add lines to the organizer's messages
+insert into auth.users (id, email, raw_user_meta_data) values (pg_temp.u(13), 'p13@example.com', auth.test_invited());
+select admin_invite('312-555-0013', E'Eve\nSmith', array['friday']);
+select pg_temp.check((select name = 'Eve Smith' from invites where phone = '+13125550013'), 'an invited name stays on one line');
+select pg_temp.as_user(13);
+select redeem_invite('312 555 0013', E' Eve\r\nBcc: x\u2028y\u202e ', true, pg_temp.tok('+13125550013'));
+select pg_temp.check((select full_name = 'Eve Bcc: x y' from profiles where id = pg_temp.u(13)), 'line breaks in a new player''s name become spaces');
+select pg_temp.refused($$select save_profile(E'\n\t\n', '', true, null)$$, 'a name of only line breaks is not a name');
+select save_profile(E'Zoë\tO''Neil\n李', '', true, null);
+select pg_temp.check((select full_name = 'Zoë O''Neil 李' from profiles where id = pg_temp.u(13)), 'and in a changed name, with accents and other scripts kept');
 do $$ begin raise notice 'ALL INVITATION TESTS PASSED'; end $$;

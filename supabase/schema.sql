@@ -514,6 +514,11 @@ language sql immutable as $$
                                              '[\u00a0\u2000-\u200f\u202a-\u202f\u2060-\u206f\ufeff\t]', ' ', 'g')),
                                        '^\(?(\+[0-9 ]+)\)?\s*(\(0\))?', '\1') as p) x) y $$;
 
+-- A name on one line: line breaks, other control characters and direction marks become spaces.
+create or replace function public.clean_name(p_name text) returns text
+language sql immutable as $$
+  select trim(regexp_replace(coalesce(p_name, ''), '[\u0001-\u0020\u007f-\u00a0\u2028-\u202e\u2066-\u2069]+', ' ', 'g')) $$;
+
 -- Has this person been let in? Organizers have, and so has anyone in a group or waiting for one.
 create or replace function public.in_club(p_user uuid) returns boolean
 language sql stable security definer set search_path = public as $$
@@ -642,7 +647,7 @@ create or replace function public.redeem_invite(p_phone text, p_full_name text, 
 returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare p profiles := me(); i invites; tok text := p_token; st text; cat text; ph text := norm_phone(p_phone);
-        nm text := trim(coalesce(p_full_name, ''));
+        nm text := clean_name(p_full_name);
 begin
   if p.blocked then return jsonb_build_object('error', 'Your account can''t join right now. Please contact the organizer.'); end if;
   perform 1 from profiles where id = p.id for update;
@@ -695,10 +700,10 @@ end $$;
 create or replace function public.save_profile(p_full_name text, p_phone text, p_accept_waiver boolean,
                                                p_request text[] default null)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare p profiles := me(); cat text; ph text;
+declare p profiles := me(); cat text; ph text; nm text := clean_name(p_full_name);
 begin
-  if coalesce(length(trim(p_full_name)), 0) < 2 then raise exception 'Please enter your full name.'; end if;
-  if length(trim(p_full_name)) > 60 then raise exception 'That name is too long.'; end if;
+  if length(nm) < 2 then raise exception 'Please enter your full name.'; end if;
+  if length(nm) > 60 then raise exception 'That name is too long.'; end if;
   if p.waiver_accepted_at is null and not coalesce(p_accept_waiver, false) then
     raise exception 'Please accept the waiver to play.';
   end if;
@@ -715,7 +720,7 @@ begin
     raise exception 'We couldn''t save that number. Ask the organizer to set it for you.';
   end if;
   update profiles
-     set full_name = trim(p_full_name),
+     set full_name = nm,
          phone = ph,
          waiver_accepted_at = coalesce(waiver_accepted_at, case when p_accept_waiver then now() end)
    where id = p.id;
@@ -1680,7 +1685,7 @@ language sql stable set search_path = public as $$
 -- Invite a mobile number. Inviting it again renews the invitation; a link that still works stays the same.
 create or replace function public.admin_invite(p_phone text, p_name text, p_categories text[]) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare a profiles := require_admin(); ph text := norm_phone(p_phone); nm text := nullif(left(trim(coalesce(p_name, '')), 60), '');
+declare a profiles := require_admin(); ph text := norm_phone(p_phone); nm text := nullif(left(clean_name(p_name), 60), '');
         i invites; p profiles; fresh text := replace(gen_random_uuid()::text, '-', ''); cats text[];
 begin
   if ph is null then raise exception 'That doesn''t look like a mobile number.'; end if;

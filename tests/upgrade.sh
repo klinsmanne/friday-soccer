@@ -19,10 +19,17 @@ trap '$PSQL -c "drop database if exists $OLD with (force)" -c "drop database if 
 
 # The example rows have to cover this version, or losing something would go unnoticed.
 $PSQL -d "$DB" -v ON_ERROR_STOP=1 -f tests/upgrade_rows.sql >/dev/null
-bare=$($PSQL -d "$DB" -tA -c "$($PSQL -d "$DB" -tA -c "select string_agg(format('select %L where not exists (select 1 from public.%I where %I is not null)',
-  table_name || '.' || column_name, table_name, column_name), ' union all ') from information_schema.columns where table_schema = 'public'
-  and table_name in (select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r')")")
-[ -z "$bare" ] || { echo "FAILED: add an example value to tests/upgrade_rows.sql for:" $bare; exit 1; }
+# A column that holds only its default isn't covered either: dropping it and adding it back would look the same.
+bare=$($PSQL -d "$DB" -tA -c "$($PSQL -d "$DB" -tA -c "select string_agg(format('select %L where not exists (select 1 from public.%I where %I is distinct from %s)',
+  c.relname || '.' || a.attname, c.relname, a.attname, case when d.expr is null or d.expr like '%(%' or t.typname = 'json' then 'null' else d.expr end), ' union all ')
+  from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped join pg_type t on t.oid = a.atttypid
+  left join lateral (select pg_get_expr(adbin, adrelid) as expr from pg_attrdef where adrelid = c.oid and adnum = a.attnum) d on true
+  where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+  and not exists (select 1 from pg_index x where x.indrelid = c.oid and x.indisprimary and a.attnum = any(x.indkey))")")
+[ -z "$bare" ] || { echo "FAILED: add an example value (not the default) to tests/upgrade_rows.sql for:" $bare; exit 1; }
+nokey=$($PSQL -d "$DB" -tA -c "select relname from pg_class c where relnamespace = 'public'::regnamespace and relkind = 'r'
+  and not exists (select 1 from pg_index where indrelid = c.oid and indisprimary)")
+[ -z "$nokey" ] || { echo "FAILED: give this table a primary key, or a lost row can't be noticed:" $nokey; exit 1; }
 
 Q="$PSQL -d $OLD -v ON_ERROR_STOP=1"
 $Q -f tests/supabase_stub.sql -f "$dir/old.sql" >/dev/null 2>&1

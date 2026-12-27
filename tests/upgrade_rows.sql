@@ -1,4 +1,4 @@
--- Example rows for tests/upgrade.sh, which fails if a table has no row or a column has no value anywhere.
+-- Example rows for tests/upgrade.sh, which fails if a table has no row, or a column holds nothing but its default.
 -- It also runs on the version that is on main, which doesn't have a table or column you are just adding. Put those in an \if, like this:
 --   select to_regclass('public.new_table') is not null as ready \gset
 --   \if :ready
@@ -40,3 +40,13 @@ update outbox set taken_at = clock(), sent_at = clock();
 update motm_winners set reserved_game_id = game_id;
 update invites set created_by = '00000000-0000-0000-0000-000000000001', sent_at = clock(), used_at = clock(), used_by = '00000000-0000-0000-0000-000000000002';
 update waiver_acceptances set deleted_at = clock();
+-- Settings and marks that differ from their default, so that a column that is dropped and added again is noticed
+update settings set offer_minutes = 90, late_offer_minutes = 20, late_window_hours = 5, quiet_start = '23:00', quiet_end = '08:00', reminder_time = '08:00';
+update categories set active = false, max_players = 16, duration_minutes = 80, opens_dow = 2, opens_time = '15:00', close_minutes_before = 60,
+  drop_deadline_time = '19:00', motm_enabled = false, motm_close_dow = 2, motm_close_time = '11:00' where id = 'friday';
+update profiles set blocked = true where email = 'two@example.com';
+update games set opened_notified = true, reminder_sent = true, closed_processed = true, is_test = true, motm_reminded = true;
+update registrations set offer_reminded = true, is_manual = true;
+update stripe_tasks set status = 'failed', attempts = 3, takes = 2;
+update outbox set status = 'failed', attempts = 3;
+update invites set accounts = 1, wrong_tries = 2;

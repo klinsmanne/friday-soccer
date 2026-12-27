@@ -125,9 +125,17 @@ try {
   await boss.locator('[data-next=friday]').waitFor(); assert.equal(await boss.locator('[data-next=wednesday]').count(), 0); ok('a group that hasn’t started playing gets no offer');
   await boss.locator('[data-next=friday]').dblclick(); await see(boss, 'Fri, Oct 16'); await see(boss, 'Fri, Dec 4'); await opened();
   await see(boss, '8 of 8 chosen'); ok('a double tap on the offer leaves every week checked');
-  await see(boss, '10:00 PM · Ackerman Soccer · $8.05 · 18 spots'); await see(boss, 'the Monday before each game'); await screen(boss, 'add-next');
+  await see(boss, '10:00 PM · Ackerman Soccer · $8.05 · 18 spots'); await see(boss, 'the Monday before each game'); assert.equal(await boss.locator('text=open right away').count(), 0); await screen(boss, 'add-next');
   await boss.setViewportSize({ width: 320, height: 568 }); await screen(boss, 'add-next-small'); await boss.setViewportSize({ width: 390, height: 844 });
   await boss.click('.modal button:has-text("Cancel")'); assert.deepEqual(await datesOf('friday'), []); ok('the organizer is offered the next games, and nothing is added without a yes');
+  await setNow('2026-10-12T19:05:00Z', boss); await boss.click('text=Add 8 Fridays'); await see(boss, 'For Fri, Oct 16 they open right away'); await opened(); await boss.keyboard.press('Escape');
+  await setNow('2026-10-11T19:00:00Z', boss); ok('once Monday’s opening time has passed, the offer says the first game opens right away');
+  await boss.route('**/rpc/admin_add_games', (r) => r.fulfill({ status: 401, json: { message: 'JWT expired' } }));
+  const signedIn = await boss.evaluate(() => localStorage.fs_session);
+  await boss.click('text=Add 8 Fridays'); await opened(); await boss.click('.modal button:has-text("Add 8 games")'); await see(boss, 'Send my code'); await boss.waitForTimeout(300);
+  assert.equal(await boss.locator('dialog').count(), 0); ok('if the sign-in ran out, the sign-in screen isn’t covered');
+  const faked = problems.findIndex((x) => /status of 401 .*admin_add_games/.test(x)); assert.ok(faked >= 0); problems.splice(faked, 1);   // the refusal faked just above
+  await boss.unroute('**/rpc/admin_add_games'); await boss.evaluate((x) => { localStorage.fs_session = x; }, signedIn); await boss.reload(); await see(boss, 'Friday Games'); await goto(boss, '#/admin/games');
   await boss.click('text=Add 8 Fridays'); await opened();
   for (const x of await boss.locator('.weeks input').all()) await x.uncheck();
   assert.ok(await boss.locator('.modal button:has-text("Choose at least one date")').isDisabled());

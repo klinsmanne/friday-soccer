@@ -150,7 +150,7 @@ input.code { font-size: 28px; letter-spacing: .3em; text-align: center; font-fam
 textarea { min-height: 110px; resize: vertical; }
 .check { display: flex; gap: 12px; align-items: flex-start; font-weight: 500; margin-top: 16px; }
 .weeks { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
-.weeks .check { margin-top: 0; min-height: 44px; align-items: center; }
+.weeks .check { margin-top: 0; min-height: 44px; align-items: center; gap: 8px; font-size: 15px; white-space: nowrap; }
 .weeks + p { margin: 8px 0 0; }
 .section-title:focus { outline: none; }
 .card > [data-next] { margin-top: 12px; }

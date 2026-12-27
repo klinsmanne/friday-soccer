@@ -1031,11 +1031,15 @@ function nextDates(id, games) {
 async function addNextGames(c, title, dates) {
   const label = (n) => (n ? `Add ${n} game${n === 1 ? '' : 's'}` : 'Choose at least one date');
   const kickoff = timeOf(`2000-01-01T${c.kickoff_time}-06:00`);
+  // Midweek, the first game's sign-ups should have opened already, so they open as soon as it is added.
+  const opens = addDays(dates[0], -((new Date(dates[0]).getUTCDay() - c.opens_dow + 7) % 7));
+  const now = `${dateOf(Date.now())} ${new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).format(new Date())}`;
+  const early = `${opens} ${c.opens_time.slice(0, 5)}` <= now ? ` <b>For ${esc(dayOf(`${dates[0]}T18:00:00Z`))} they open right away, and players are told.</b>` : '';
   let chosen = dates, problem = '';
   for (;;) {
     const picked = await modal({ title: `${title}?`,
       text: `${problem ? `<b>${esc(problem)}</b><br>` : ''}${esc(kickoff)} · ${esc(c.location)} · ${money(c.price_cents)} · ${c.max_players} spots<br>
-        Uncheck any week you're not playing. Sign-ups open by themselves the ${DAYS[c.opens_dow]} before each game.`,
+        Uncheck any week you're not playing. Sign-ups open by themselves the ${DAYS[c.opens_dow]} before each game.${early}`,
       html: `<form><div class="weeks">${dates.map((d) => `<label class="check"><input type="checkbox" name="${d}" ${chosen.includes(d) ? 'checked' : ''}> ${esc(dayOf(`${d}T18:00:00Z`))}</label>`).join('')}</div>
         <p class="muted small" role="status">${chosen.length} of ${dates.length} chosen</p></form>`,
       buttons: [{ label: label(chosen.length), value: true }, { label: 'Cancel', cls: 'secondary', value: false }],
@@ -1060,6 +1064,7 @@ async function addNextGames(c, title, dates) {
       toast(chosen.length === 1 ? '1 game is on the schedule ✓' : `${chosen.length} games are on the schedule ✓`);
       return true;
     } catch (e) {
+      if (!S.session) throw e;       // signed out: the sign-in screen is showing
       // Some may be in already. Adding a game that is there does nothing, so ask again with the same choices.
       problem = `${e.message} Some games may be missing. It's safe to add them again.`;
     }

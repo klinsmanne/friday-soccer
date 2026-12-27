@@ -6,7 +6,7 @@ live, never a weakness that is still open.
 ## Who can do what
 | Who | How they are recognized | What they can reach |
 |---|---|---|
-| Visitor | nobody signed in | the sign-in page, `/api/config`, `/api/health`, `/api/calendar` (only turns two times into a calendar file), `public_config()`, `invite_status()` for a link they hold |
+| Visitor | nobody signed in | the sign-in page, `/privacy`, `/api/config`, `/api/health`, `/api/calendar` (only turns two times into a calendar file), `public_config()`, `invite_status()` for a link they hold |
 | Signed in, not in the club | an account started with an open invitation, or a removed member | using an invitation; their own history |
 | Invited, not approved | used an invitation with the number it was sent to | their own profile and membership requests |
 | Approved member | organizer approval, per group | that group's games and player names; their own sign-ups |
@@ -28,6 +28,8 @@ live, never a weakness that is still open.
 10. **Errors shown to visitors are generic.** Details go to the Cloudflare log.
 11. **No secrets, member names or personal emails in the repo.** Keys live in Cloudflare only.
 12. **A phone keeps the last home screen** (`fs_home`), so the app opens without signal. Signing out, or in as someone else, must clear it. The service worker never saves anything under `/api`.
+13. **Delete a person only with `admin_delete_person()`,** never by hand in Supabase. It waits until their money is settled and keeps the
+   waiver they accepted. A new table that holds something about a person must be emptied by it too (a foreign key with `on delete cascade`).
 
 ## Checks
 `bash tests/security.sh` runs the database and server security checks. It needs the local Postgres used by `tests/run.sh`.

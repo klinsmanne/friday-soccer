@@ -82,7 +82,7 @@ http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/calendar' }); return res.end(file);
     }
     if (p === '/api/kick' || p === '/api/confirm') return send(res, 200, { ok: true });
-    const file = path.join(ROOT, p === '/' ? 'index.html' : p);
+    const file = path.join(ROOT, p === '/' ? 'index.html' : p === '/privacy' ? 'privacy.html' : p);
     const data = await readFile(file);
     res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Content-Security-Policy': pageRules });
     res.end(data);

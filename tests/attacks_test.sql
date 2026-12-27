@@ -3,7 +3,7 @@ set client_min_messages = notice;
 select set_config('test.now', '2026-10-13 15:00 America/Chicago', false);
 insert into auth.users (id, email, raw_user_meta_data) select ('00000000-0000-0000-0000-' || lpad(i::text, 12, '0'))::uuid,
   case when i = 1 then 'organizer@example.com' else 'p' || i || '@example.com' end, auth.test_invited() from generate_series(1, 6) i;
-update profiles set full_name = 'P', waiver_accepted_at = clock();
+update profiles set full_name = 'P', waiver_accepted_at = clock(), waiver_version = 2;
 insert into memberships (user_id, category_id, status) select id, 'friday', 'approved' from profiles where email <> 'p6@example.com';
 select make_game('friday', '2026-10-16');
 create table public.attack_list as select p.proname,

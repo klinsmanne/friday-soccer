@@ -66,7 +66,7 @@ http.createServer(async (req, res) => {
       await sql(`select payment_completed(null, ${claim.registration_id}, 'pi_dev_${Date.now()}', ${claim.amount_cents}, ${claim.capture === 'automatic'})`);
       return send(res, 200, { action: 'redirect', url: `/?paid=1&game=${Number(game_id)}` });
     }
-    if (p === '/api/kick') return send(res, 200, { ok: true });
+    if (p === '/api/kick' || p === '/api/confirm') return send(res, 200, { ok: true });
     const file = path.join(ROOT, p === '/' ? 'index.html' : p);
     const data = await readFile(file);
     res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Content-Security-Policy': pageRules });

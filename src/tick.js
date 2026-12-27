@@ -1,7 +1,7 @@
 // The work that runs every minute: game rules, Stripe follow-ups, notifications.
 import { rpc } from './supa.js';
 import { stripe, stripeMode, StripeError } from './stripe.js';
-import { recordPaidSession } from './payments.js';
+import { recordPaidSession, EVENTS } from './payments.js';
 import { generateVapidKeys, sendPing } from './push.js';
 import { sendEmails } from './mail.js';
 
@@ -44,15 +44,48 @@ export async function ensureSetup(env) {
       const ep = await stripe(env, 'POST', '/webhook_endpoints', {
         url,
         description: 'Midwest FC sign-ups',
-        enabled_events: ['checkout.session.completed', 'checkout.session.expired'],
+        enabled_events: EVENTS,
       });
-      await rpc(env, 'set_secret', { p_key: key, p_value: JSON.stringify({ id: ep.id, secret: ep.secret, url }) });
+      await rpc(env, 'set_secret', { p_key: key, p_value: JSON.stringify({ id: ep.id, secret: ep.secret, url, events: EVENTS.join() }) });
       if (saved && saved.id) {
         try { await stripe(env, 'DELETE', `/webhook_endpoints/${saved.id}`); } catch {}
       }
+    } else if (saved.events !== EVENTS.join()) {
+      await stripe(env, 'POST', `/webhook_endpoints/${saved.id}`, { enabled_events: EVENTS });
+      await rpc(env, 'set_secret', { p_key: key, p_value: JSON.stringify({ ...saved, events: EVENTS.join() }) });
     }
   }
   setupDone = true;
+}
+
+// Closes a payment page so it can't be paid anymore. If it was already paid and we never heard, records the payment.
+// Returns true when the payment gave the player their spot.
+async function closePage(env, session, idem) {
+  try {
+    await stripe(env, 'POST', `/checkout/sessions/${session}/expire`, null, idem);
+    return false;
+  } catch (e) {
+    if (!(e instanceof StripeError) || e.status >= 500 || e.status === 429) throw e;
+  }
+  try {
+    const found = await recordPaidSession(env, await stripe(env, 'GET', `/checkout/sessions/${session}`));
+    return Boolean(found) && ['confirmed', 'already'].includes(found.result);
+  } catch (e) {
+    if (e.status !== 404) throw e;   // 404: a page from Stripe's test mode, after switching to live
+    return false;
+  }
+}
+
+// Before a hold or offer that ran out is released, make sure it really wasn't paid.
+export async function checkExpiring(env) {
+  if (!env.STRIPE_SECRET_KEY) return 0;
+  const sessions = await rpc(env, 'expiring_sessions', { p_limit: 4 });
+  for (const id of sessions) {
+    try {
+      if (!(await closePage(env, id))) await rpc(env, 'session_closed', { p_session: id });
+    } catch (e) { console.error('checking a payment page', String(e.message || e)); }   // asked again next minute
+  }
+  return sessions.length;
 }
 
 async function doTask(env, t) {
@@ -60,19 +93,7 @@ async function doTask(env, t) {
   // Repeating is safe: we look at the payment first, and Stripe refuses a second full refund.
   const idem = `task-${t.id}-${t.attempts || 0}`;
   if (t.kind === 'expire_session') {
-    if (!t.session_id) return { result: 'expired' };
-    try {
-      await stripe(env, 'POST', `/checkout/sessions/${t.session_id}/expire`, null, idem);
-    } catch (e) {
-      if (!(e instanceof StripeError) || e.status >= 500 || e.status === 429) throw e;
-      // Can't be closed: it expired already, or it was paid and we never heard. Record a payment we missed,
-      // so the player gets their spot or their money back.
-      try {
-        await recordPaidSession(env, await stripe(env, 'GET', `/checkout/sessions/${t.session_id}`));
-      } catch (e2) {
-        if (e2.status !== 404) throw e2;   // 404: a page from Stripe's test mode, after switching to live
-      }
-    }
+    if (t.session_id) await closePage(env, t.session_id, idem);
     return { result: 'expired' };
   }
 
@@ -87,6 +108,7 @@ async function doTask(env, t) {
     if (pi.status === 'succeeded') {
       try {
         const refund = await stripe(env, 'POST', '/refunds', { payment_intent: pi.id, reason: 'requested_by_customer' }, idem);
+        if (refund.status === 'failed' || refund.status === 'canceled') throw new Error(`Stripe couldn't send the refund (${refund.failure_reason || refund.status})`);
         return { result: 'refunded', amount: refund.amount, ref: refund.id };
       } catch (e) {
         if (e.code === 'charge_already_refunded') return { result: 'refunded', amount: pi.amount, ref: pi.id };
@@ -164,12 +186,14 @@ export async function processOutbox(env, connectFn, { limit = 20, maxPushes = 12
 export async function runTick(env, connectFn) {
   const log = {};
   try { await ensureSetup(env); } catch (e) { log.setup_error = String(e.message || e); }
+  let asked = 0;
+  try { asked = await checkExpiring(env); } catch (e) { log.check_error = String(e.message || e); }
   // One part failing must not hold up the others (e.g. refunds still go out if a game rule fails).
   try { log.db = await rpc(env, 'tick_db', {}); } catch (e) { log.db_error = String(e.message || e); }
-  try { log.tasks = await processTasks(env); } catch (e) { log.tasks_error = String(e.message || e); }
-  // Cloudflare's free plan allows 50 outside requests per run, and each payment task uses up to 5.
+  try { log.tasks = await processTasks(env, 6 - asked); } catch (e) { log.tasks_error = String(e.message || e); }
+  // Cloudflare's free plan allows 50 outside requests per run, and each payment task or check uses up to 5.
   try {
-    log.messages = await processOutbox(env, connectFn, { maxPushes: Math.max(4, 32 - 5 * (log.tasks || 0)) });
+    log.messages = await processOutbox(env, connectFn, { maxPushes: Math.max(4, 32 - 5 * (asked + (log.tasks || 0))) });
   } catch (e) { log.messages_error = String(e.message || e); }
   return log;
 }

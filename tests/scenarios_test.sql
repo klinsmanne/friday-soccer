@@ -98,7 +98,9 @@ select pg_temp.check((pg_temp.reg(7)).sort_at > (pg_temp.reg(6)).sort_at, 'someo
 -- 7. A card hold that ran out before it was charged
 select pg_temp.at('2026-10-22 20:00'); select tick_db();
 select task_done((select id from stripe_tasks where kind = 'capture' and status = 'pending' and registration_id = (pg_temp.reg(2)).id), true, 'nothing', null, null, null);
-select pg_temp.check((pg_temp.reg(2)).pay_state = 'released' and exists (select 1 from outbox where kind = 'admin_alert' and body like 'The card hold for Player 02%'),
+select pg_temp.check((pg_temp.reg(2)).status = 'offered' and (pg_temp.reg(2)).pay_state = 'none' and (pg_temp.reg(2)).offer_expires_at = '2026-10-22 22:00 America/Chicago'
+  and exists (select 1 from outbox where kind = 'pay_again' and user_id = pg_temp.u(2)), 'a player whose card hold ran out keeps the spot and is asked to pay again');
+select pg_temp.check(exists (select 1 from outbox where kind = 'admin_alert' and body like 'The card hold for Player 02%'),
   'the organizer is told when a card couldn''t be charged');
 
 -- 7b. Moving a game later after sign-ups closed
@@ -143,6 +145,83 @@ select pg_temp.check((health_report()->>'last_run_seconds')::int = 1500, 'the st
 select claim_spot(pg_temp.u(9), pg_temp.g('2026-10-30'));
 select attach_checkout((pg_temp.reg(9)).id, 'cs_a', 'u'); select attach_checkout((pg_temp.reg(9)).id, 'cs_b', 'u');
 select pg_temp.check((select count(*) = 1 from stripe_tasks where kind = 'expire_session' and session_id = 'cs_a'), 'a replaced payment page is closed');
+
+-- 11. Paid, but Stripe's message never came
+create function pg_temp.n() returns bigint language sql as $$ select pg_temp.g('2026-11-13') $$;
+select pg_temp.at('2026-11-09 14:00'); select webhook_seen(); select pg_temp.at('2026-11-09 14:05'); select tick_db();
+select claim_spot(pg_temp.u(i), pg_temp.n()) from generate_series(2, 5) i;
+select attach_checkout((pg_temp.reg(i)).id, 'cs_x' || i, 'u') from generate_series(2, 4) i;
+select claim_spot(pg_temp.u(6), pg_temp.n());
+select pg_temp.check(expiring_sessions() = '[]', 'nothing to ask while the holds are running');
+select pg_temp.at('2026-11-09 14:17');
+select pg_temp.check(expiring_sessions() = '["cs_x2", "cs_x3", "cs_x4"]', 'Stripe is asked about every hold that ran out with a payment page');
+insert into stripe_tasks (registration_id, kind, session_id) values ((pg_temp.reg(3)).id, 'expire_session', 'cs_old3');
+select session_closed('cs_x3'); select tick_db();
+select pg_temp.check((pg_temp.reg(3)).status = 'holding', 'a replaced page that isn''t closed yet is checked first');
+select pg_temp.done('expire_session', 'expired'); select session_closed('cs_x3'); select tick_db();
+select pg_temp.check((pg_temp.reg(2)).status = 'holding' and (pg_temp.reg(3)).status = 'expired' and (pg_temp.reg(5)).status = 'expired', 'only spots known to be unpaid are released');
+select pg_temp.check(payment_completed('cs_x2', null, 'pi_x2', 805, false)->>'result' = 'confirmed', 'a payment found by asking keeps the spot');
+select pg_temp.at('2026-11-09 14:50'); select tick_db();
+select pg_temp.check((pg_temp.reg(4)).status = 'holding', 'the spot is kept while Stripe can''t be reached…');
+select pg_temp.at('2026-11-09 15:02'); select tick_db();
+select pg_temp.check((pg_temp.reg(4)).status = 'expired', '…but not for more than 45 minutes');
+select pg_temp.check(health_report()->>'webhook_ok' = 'false', 'the status report shows that Stripe''s messages aren''t arriving');
+select webhook_seen(); select pg_temp.check(health_report()->>'webhook_ok' = 'true', '…and clears when one does');
+
+-- 12. A late drop is refunded when someone fills the spot, even after sign-ups close, and only then
+begin;
+select payment_completed(null, (pg_temp.reg(6)).id, 'pi_x6', 805, false);
+select pg_temp.pay(i, pg_temp.n()) from generate_series(7, 7) i;
+select pg_temp.at('2026-11-12 20:00'); select tick_db(); select pg_temp.done('capture', 'captured');
+select claim_spot(pg_temp.u(8), pg_temp.n()); select attach_checkout((pg_temp.reg(8)).id, 'cs_x8', 'u');
+select pg_temp.at('2026-11-12 20:02'); select pg_temp.as_user(2); select drop_out(pg_temp.n());
+select payment_completed('cs_x8', null, 'pi_x8', 805, true);
+select pg_temp.check((pg_temp.reg(2)).late_drop_refund = 'pending', 'someone who was already paying doesn''t count as filling the spot');
+select pg_temp.at('2026-11-13 20:01'); select tick_db();
+select pg_temp.check((pg_temp.reg(2)).late_drop_refund = 'forfeited', 'nobody took the spot before sign-ups closed');
+-- a card that ran out: paying again for your own spot isn't filling someone else's
+update registrations set pay_state = 'authorized' where id = (pg_temp.reg(7)).id;
+select enqueue_task((pg_temp.reg(7)).id, 'capture', 'x'); select pg_temp.done('capture', 'nothing');
+select payment_completed(null, (pg_temp.reg(7)).id, 'pi_x7b', 805, true);
+select pg_temp.check((pg_temp.reg(7)).status = 'confirmed' and (pg_temp.reg(2)).pay_state = 'captured', 'paying again for your own spot doesn''t refund someone else');
+select pg_temp.as_user(1); select admin_add(pg_temp.n(), pg_temp.u(9));
+select payment_completed(null, (pg_temp.reg(9)).id, 'pi_x9', 805, true);
+select pg_temp.check((pg_temp.reg(2)).pay_state = 'refund_pending', 'an organizer filling the spot after sign-ups close refunds the late drop');
+rollback;
+
+-- 13. Refunds: never given up on, and noticed when they come back
+select pg_temp.as_user(2); select drop_out(pg_temp.n());
+create temp table rt as select id from stripe_tasks where registration_id = (pg_temp.reg(2)).id and kind = 'release_or_refund';
+do $$ begin for i in 1..12 loop perform task_done((select id from rt), false, null, null, null, 'balance too low'); end loop; end $$;
+select pg_temp.check((select status = 'pending' and next_try_at = public.clock() + interval '1 hour' from stripe_tasks where id = (select id from rt)), 'a failing refund is tried every hour, for as long as it takes');
+select pg_temp.check((health_report()->>'failed_payments')::int > 0, '…the status report shows it');
+select pg_temp.check((select count(*) = 1 from outbox where kind = 'admin_alert' and body like 'A refund for Player 02%has failed 10 times%'), '…and the organizer is told');
+select pg_temp.check(not exists (select 1 from jsonb_array_elements(take_tasks(50)) x where (x->>'id')::bigint = (select id from rt)), '…not before its time');
+select pg_temp.refused('delete from auth.users where id = pg_temp.u(2)', 'an account with a refund in progress can''t be deleted');
+select pg_temp.as_user(1); select admin_retry_payments();
+select pg_temp.check(exists (select 1 from jsonb_array_elements(take_tasks(50)) x where (x->>'id')::bigint = (select id from rt)), 'the organizer can retry at once');
+select pg_temp.check(take_tasks(50) = '[]', 'work that was just handed out isn''t handed out twice');
+select task_done((select id from rt), true, 'refunded', 805, 're_x2', null);
+select refund_failed('re_x2', 'pi_x2', 'lost_or_stolen_card'); select refund_failed('re_x2', 'pi_x2', 'lost_or_stolen_card');
+select pg_temp.check((pg_temp.reg(2)).pay_state = 'refund_failed' and (select count(*) = 1 from outbox where kind = 'admin_alert' and title = 'A refund came back'), 'a refund the bank sent back is noticed once');
+select pg_temp.refused('delete from auth.users where id = pg_temp.u(2)', 'an account that is still owed money can''t be deleted');
+select admin_settle_refund((pg_temp.reg(2)).id);
+select pg_temp.done('release_or_refund', 'refunded');   -- an older refund of theirs
+begin; delete from auth.users where id = pg_temp.u(2); select pg_temp.check(true, 'a settled account can be deleted'); rollback;
+select pg_temp.as_user(5); select pg_temp.refused('select admin_retry_payments()', 'players can''t retry payments');
+select pg_temp.refused('select admin_refund(1)', 'players can''t refund'); select pg_temp.refused('select admin_settle_refund(1)', 'players can''t settle refunds');
+
+-- 14. Refunding someone who already left the list
+select payment_completed(null, (pg_temp.reg(6)).id, 'pi_x6', 805, true);
+select pg_temp.as_user(1); select pg_temp.refused('select admin_refund((pg_temp.reg(6)).id)', 'someone still playing is removed first');
+select admin_remove((pg_temp.reg(6)).id, false); select admin_refund((pg_temp.reg(6)).id);
+select pg_temp.check((pg_temp.reg(6)).pay_state = 'refund_pending', 'someone removed without a refund can be refunded later');
+select pg_temp.refused('select admin_refund((pg_temp.reg(6)).id)', '…once');
+
+-- 15. The organizer hears about undelivered email once a day
+update outbox set status = 'sending', attempts = 10 where id in (select min(id) from outbox union select max(id) from outbox);
+select outbox_result('{}', (select array_agg(id) from outbox where attempts = 10), '{}'); select outbox_result('{}', (select array_agg(id) from outbox where attempts = 10), '{}');
+select pg_temp.check((select count(*) = 1 from outbox where kind = 'admin_mail_alert'), 'the organizer is told once that emails aren''t arriving');
 
 update categories set max_players = 18 where id = 'friday';
 select 'ALL SCENARIO TESTS PASSED' as result;

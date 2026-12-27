@@ -3,6 +3,9 @@
 import { rpc } from './supa.js';
 import { stripe } from './stripe.js';
 
+// The Stripe messages the app listens to. Which of the two refund ones Stripe sends depends on the account's Stripe version.
+export const EVENTS = ['checkout.session.completed', 'checkout.session.expired', 'charge.refund.updated', 'refund.updated'];
+
 export async function recordPaidSession(env, s) {
   if (s.status !== 'complete' || !s.payment_intent) return null;
   const piId = typeof s.payment_intent === 'string' ? s.payment_intent : s.payment_intent.id;

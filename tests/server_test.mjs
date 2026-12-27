@@ -164,4 +164,62 @@ function fakeSmtp(script) {
   assert.equal(results[0].p_ok, true); ok('a payment page left over from test mode is not a payment problem');
 }
 
+// --- Money and messages when something else is broken ---
+{
+  // Gmail accepts the connection and then goes quiet.
+  const stuck = () => ({ writable: new WritableStream(), readable: new ReadableStream(), close: () => new Promise(() => {}) });
+  const r = await sendEmails({ GMAIL_USER: 'x@y.z', GMAIL_APP_PASSWORD: 'p' }, stuck, [{ to: 'a@b.co', subject: 's', text: 't' }], 20);
+  assert.match(r[0].error, /stopped answering/); ok('a silent email server does not hold up everything else');
+
+  const { default: worker } = await import('../src/worker.js');
+  const { ensureSetup, processTasks } = await import('../src/tick.js');
+  const token = `h.${Buffer.from(JSON.stringify({ sub: 'u1', amr: [{ method: 'otp' }] })).toString('base64url')}.s`;
+  const env = { SUPABASE_URL: 'https://db.example', SUPABASE_ANON_KEY: 'pk', SUPABASE_SERVICE_KEY: 'sb_secret_x', STRIPE_SECRET_KEY: 'sk_test_x', SITE_URL: 'https://soccer.example' };
+  const k = await generateVapidKeys(), url = 'https://soccer.example/api/stripe-webhook';
+  const secrets = { vapid_public: k.publicKey, vapid_private_jwk: k.privateJwk, stripe_webhook_test: JSON.stringify({ id: 'we_1', secret: 'whsec_t', url }) };
+  const done = [];   // what was sent to the database and to Stripe
+  globalThis.fetch = async (u, init = {}) => {
+    u = String(u);
+    const j = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
+    if (u.endsWith('/auth/v1/user')) return j({ id: 'u1' });
+    if (u.includes('/rpc/')) {
+      const fn = u.split('/').pop(), args = JSON.parse(init.body || '{}');
+      done.push([fn, args]);
+      if (fn === 'get_secret') return j(secrets[args.p_key]);
+      if (fn === 'open_session') return j(args.p_user === 'u1' && args.p_game === 7 ? 'cs_1' : null);
+      if (fn === 'take_tasks') return j([{ id: 5, kind: 'release_or_refund', payment_intent_id: 'pi_2', attempts: 0 }]);
+      return j(['take_outbox', 'expiring_sessions'].includes(fn) ? [] : null);
+    }
+    done.push([`${init.method || 'GET'} ${new URL(u).pathname}`, decodeURIComponent(init.body || '')]);
+    if (u.endsWith('/checkout/sessions/cs_1')) return j({ id: 'cs_1', status: 'complete', payment_intent: 'pi_1', metadata: { registration_id: '42' } });
+    if (u.endsWith('/payment_intents/pi_1')) return j({ id: 'pi_1', status: 'requires_capture', amount: 805 });
+    if (u.endsWith('/payment_intents/pi_2')) return j({ id: 'pi_2', status: 'succeeded', amount: 805 });
+    if (u.endsWith('/refunds')) return j({ id: 're_1', status: 'failed', amount: 805, failure_reason: 'unknown' });
+    return j({});
+  };
+  const called = (fn) => done.filter(([f]) => f === fn).map(([, a]) => a);
+
+  const back = await worker.fetch(new Request('https://soccer.example/api/confirm', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: '{"game_id":7}' }), env, { waitUntil() {} });
+  assert.equal(back.status, 200);
+  assert.deepEqual(called('payment_completed'), [{ p_session: 'cs_1', p_reg: 42, p_pi: 'pi_1', p_amount: 805, p_captured: false }]);
+  ok('coming back from paying confirms the spot even if Stripe\'s message is late');
+  const noone = await worker.fetch(new Request('https://soccer.example/api/confirm', { method: 'POST', body: '{"game_id":7}' }), env, { waitUntil() {} });
+  assert.equal(noone.status, 401); ok('…only for someone signed in');
+
+  await ensureSetup(env);
+  assert.match(called('POST /v1/webhook_endpoints/we_1')[0], /charge\.refund\.updated/);
+  assert.equal(JSON.parse(called('set_secret')[0].p_value).secret, 'whsec_t');
+  ok('Stripe is asked to tell us about returned refunds, and its signing secret is kept');
+
+  const payload = JSON.stringify({ type: 'charge.refund.updated', data: { object: { id: 're_9', payment_intent: 'pi_9', status: 'failed', failure_reason: 'lost_or_stolen_card' } } });
+  const t = Math.floor(Date.now() / 1000), key = await crypto.subtle.importKey('raw', new TextEncoder().encode('whsec_t'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${t}.${payload}`))).toString('hex');
+  await worker.fetch(new Request(url, { method: 'POST', body: payload, headers: { 'Stripe-Signature': `t=${t},v1=${mac}` } }), env, { waitUntil() {} });
+  assert.deepEqual(called('refund_failed'), [{ p_refund: 're_9', p_pi: 'pi_9', p_reason: 'lost_or_stolen_card' }]);
+  assert.equal(called('webhook_seen').length, 1); ok('a refund the bank sent back is recorded');
+
+  await processTasks(env);
+  assert.equal(called('task_done').at(-1).p_ok, false); ok('a refund Stripe refuses straight away is tried again, not marked as done');
+}
+
 console.log(`\n${passed} server checks passed`);

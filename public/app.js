@@ -314,9 +314,9 @@ function actionHtml(v, me) {
       ${link('drop', 'Release my spot')}`;
   }
   if (active && active.status === 'offered' && active.reserved_by) {
-    const why = active.reserved_by === 'motm' ? '🏆 Your MOTM spot' : 'Spot saved for you';
+    const why = active.reserved_by === 'motm' ? '🏆 Your MOTM spot' : active.reserved_by === 'card' ? 'Please pay again' : 'Spot saved for you';
     const live = g.phase === 'open' && !inQuietNow();
-    return `<div class="status reserved">${why}<small>${active.reserved_by === 'motm' ? 'You won Man of the Match — pay to confirm' : 'The organizer saved it — pay to confirm'}</small></div>
+    return `<div class="status reserved">${why}<small>${active.reserved_by === 'motm' ? 'You won Man of the Match — pay to confirm' : active.reserved_by === 'card' ? 'The hold on your card ran out, so you haven\'t paid yet' : 'The organizer saved it — pay to confirm'}</small></div>
       ${btn('pay', `Pay ${price} to confirm`)}
       <div class="sub">${live ? `Pay within <b class="countdown" data-until="${active.offer_expires_at}">${remaining(active.offer_expires_at)}</b>`
         : `Pay by <b>${esc(whenDay(active.offer_expires_at))}</b>`} or it goes to the next person.</div>
@@ -399,6 +399,8 @@ function renderHome() {
   const confirmedNow = h.sections.some((s) => viewsOf(s).some((v) => v.my && v.my.status === 'confirmed' && (!paidGame || v.game.id === paidGame)));
   if (params.get('paid')) {
     S.paidChecks = (S.paidChecks || 0) + 1;
+    // Stripe's message can be slow, so have the server ask.
+    if (!confirmedNow && paidGame && S.paidChecks % 8 === 1) api('confirm', { game_id: paidGame }).catch(() => {});
     const waited = !confirmedNow && S.paidChecks > 24;   // about a minute
     banner = waited ? `<div class="notice warn"><b>We're still checking your payment.</b> We'll email you when it's settled. If your spot was already gone, your money is returned automatically.</div>`
       : confirmedNow ? `<div class="notice ok"><b>Payment received — you're in!</b></div>`
@@ -572,7 +574,7 @@ async function renderHistory() {
   app.innerHTML = `${topBar('<a class="iconbtn" href="#/">Back</a>')}<div class="loading"><div class="spinner"></div></div>`;
   const d = await rpc('my_history');
   const label = { confirmed: 'Played', dropped: 'Dropped', removed: 'Removed', cancelled: 'Cancelled', expired: 'Not completed', holding: 'Paying', offered: 'Offered', waitlisted: 'Waitlist' };
-  const kind = { authorized: 'Card hold', charged: 'Charged', captured: 'Charged', released: 'Hold released', refunded: 'Refunded' };
+  const kind = { authorized: 'Card hold', charged: 'Charged', captured: 'Charged', released: 'Hold released', refunded: 'Refunded', refund_failed: 'Refund came back' };
   app.innerHTML = `${topBar('<a class="iconbtn" href="#/">Back</a>')}
     <section class="card"><h2>My games</h2>
       ${d.games.length ? `<table class="simple"><tr><th>Game</th><th>Status</th></tr>${d.games.map((x) => `<tr><td>${esc(dayOf(x.kickoff_at))}<br><span class="muted small">${esc(x.category)}</span></td>
@@ -592,6 +594,7 @@ async function renderHistory() {
 const payTag = (r) => ({
   authorized: '<span class="tag">Held</span>', captured: '<span class="tag">Paid</span>', manual: '<span class="tag grey">Added</span>',
   refund_pending: '<span class="tag warn">Refunding</span>', refunded: '<span class="tag grey">Refunded</span>',
+  refund_failed: '<span class="tag warn">Refund came back</span>',
   released: '<span class="tag grey">Released</span>', none: '',
 }[r.pay_state] || '');
 const phaseText = (g) => (g.is_test && g.phase === 'open') ? 'Test game · open until you close it' : ({ upcoming: `Opens ${whenDay(g.opens_at)}`, open: `Open until ${whenOf(g.closes_at)}`, closed: 'Sign-ups closed', done: 'Finished', cancelled: 'Cancelled' }[g.phase]);
@@ -656,7 +659,7 @@ async function adminGame(shell, gameId) {
   const gone = regs.filter((r) => !['confirmed', 'holding', 'waitlisted', 'offered'].includes(r.status));
   const row = (r, i, movable) => `<div class="row-item">
       <div class="who"><b>${i + 1}. ${esc(r.name || r.email)} ${badgeHtml(r.badges)}</b><span>${r.status === 'offered' && r.reserved_by ? `Unpaid · due ${esc(whenOf(r.offer_expires_at))}` : esc(r.email) + (r.phone ? ' · ' + esc(r.phone) : '')}</span></div>
-      ${r.status === 'holding' ? '<span class="tag warn">Paying…</span>' : r.status === 'offered' && r.reserved_by ? `<span class="tag warn">${r.reserved_by === 'motm' ? '🏆 Saved' : 'Saved'}</span>` : r.status === 'offered' ? '<span class="tag warn">Offered</span>' : payTag(r)}
+      ${r.status === 'holding' ? '<span class="tag warn">Paying…</span>' : r.status === 'offered' && r.reserved_by ? `<span class="tag warn">${r.reserved_by === 'motm' ? '🏆 Saved' : r.reserved_by === 'card' ? 'Paying again' : 'Saved'}</span>` : r.status === 'offered' ? '<span class="tag warn">Offered</span>' : payTag(r)}
       ${movable ? `<button class="mini" data-move="up" data-id="${r.id}" aria-label="Move up">↑</button><button class="mini" data-move="down" data-id="${r.id}" aria-label="Move down">↓</button>` : ''}
       <button class="mini bad" data-remove="${r.id}" data-name="${esc(r.name || r.email)}" data-paid="${['authorized', 'captured'].includes(r.pay_state) ? 1 : 0}">✕</button>
     </div>`;
@@ -665,7 +668,7 @@ async function adminGame(shell, gameId) {
     <section class="card"><h2>${esc(g.category)} ${badgeHtml([g.badge])}</h2>
       <p style="margin:0"><b>${esc(longDay(g.kickoff_at))}</b> · ${esc(timeOf(g.kickoff_at))} · ${esc(g.location)}</p>
       <p class="muted small" style="margin:4px 0 0">${esc(phaseText(g))}${g.is_test ? ' · drop any time for a refund' : ` · drop deadline ${esc(whenOf(g.drop_deadline_at))}`}</p></section>
-    ${b.failed_tasks ? `<div class="notice warn">${b.failed_tasks} payment action(s) failed. Check your Stripe dashboard.</div>` : ''}
+    ${b.failed_tasks ? `<div class="notice warn">${b.failed_tasks} payment action(s) keep failing. The app tries again every hour. Your Stripe dashboard shows why. <button class="mini" id="retry-pay">Try now</button></div>` : ''}
     <div class="stats">
       <div class="stat"><b>${g.spots_taken}/${g.max_players}</b><span>Spots taken</span></div>
       <div class="stat"><b>${g.waitlist_count}</b><span>Waitlist</span></div>
@@ -683,7 +686,9 @@ async function adminGame(shell, gameId) {
       ${m.tally.length ? m.tally.map((t) => `<div class="row-item"><div class="who"><b>${esc(t.name)}</b></div>${t.winner ? '<span class="tag">Winner</span>' : ''}<b>${t.votes}</b></div>`).join('') : '<p class="muted">No votes yet.</p>'}
     </section>` : ''}
     ${gone.length ? `<section class="card"><details><summary>Dropped / removed (${gone.length})</summary>
-      ${gone.map((r) => `<div class="row-item"><div class="who"><b>${esc(r.name || r.email)}</b><span>${esc(r.status)}${r.late_drop_refund ? ` · late drop, refund ${esc(r.late_drop_refund)}` : ''}</span></div>${payTag(r)}</div>`).join('')}
+      ${gone.map((r) => `<div class="row-item"><div class="who"><b>${esc(r.name || r.email)}</b><span>${esc(r.status)}${r.late_drop_refund ? ` · late drop, refund ${esc(r.late_drop_refund)}` : ''}</span></div>${payTag(r)}
+        ${['authorized', 'captured'].includes(r.pay_state) ? `<button class="mini" data-refund="${r.id}" data-name="${esc(r.name || r.email)}">Refund</button>` : ''}
+        ${r.pay_state === 'refund_failed' ? `<button class="mini" data-settle="${r.id}" data-name="${esc(r.name || r.email)}">Paid back</button>` : ''}</div>`).join('')}
     </details></section>` : ''}
     ${!['cancelled', 'done'].includes(g.phase) ? `<section class="card"><h2>Change this game</h2>
       <p class="muted small">Everyone on the list is told if you change the place or time.</p>
@@ -715,6 +720,17 @@ async function adminGame(shell, gameId) {
       try { await rpc('admin_remove', { p_reg: Number(el.dataset.remove), p_refund: choice === 'refund' }); kick(); toast('Removed'); adminGame(shell, gameId); } catch (e) { toast(e.message); }
     };
   });
+  const refundButton = (attr, fn, title, text, yes) => app.querySelectorAll(`[data-${attr}]`).forEach((el) => {
+    el.onclick = async () => {
+      const ok = await modal({ title: title(el.dataset.name), text, buttons: [{ label: yes, cls: 'dark', value: true }, { label: 'Cancel', cls: 'secondary', value: false }] });
+      if (!ok) return;
+      try { await rpc(fn, { p_reg: Number(el.dataset[attr]) }); kick(); toast('Done'); adminGame(shell, gameId); } catch (e) { toast(e.message, 5000); }
+    };
+  });
+  refundButton('refund', 'admin_refund', (n) => `Refund ${n}?`, 'Their full payment goes back to their card.', 'Refund');
+  refundButton('settle', 'admin_settle_refund', (n) => `Have you paid ${n} back?`, 'Their bank refused the refund. Confirm once you have paid them another way.', 'Yes, paid back');
+  const retry = document.getElementById('retry-pay');
+  if (retry) retry.onclick = async () => { try { await rpc('admin_retry_payments', {}); kick(); toast('Trying again now'); } catch (e) { toast(e.message, 5000); } };
   const addMe = document.getElementById('add-me');
   if (addMe) addMe.onclick = async () => {
     try { await rpc('admin_add', { p_game: gameId, p_user: S.home.me.id }); toast('Spot saved — pay for it on your home screen', 5000); S.home = null; adminGame(shell, gameId); } catch (e) { toast(e.message, 5000); }

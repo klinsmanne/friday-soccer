@@ -19,7 +19,7 @@ async function workReport(env) {
     const late = r.last_run_seconds == null || r.last_run_seconds > 300;
     return {
       every_minute_job: late ? 'not running' : r.last_run_ok ? 'ok' : 'running with errors',
-      payments: r.failed_payments || r.waiting_payments ? 'needs a look' : 'ok',
+      payments: r.failed_payments || r.waiting_payments || r.webhook_ok === false ? 'needs a look' : 'ok',
       messages: r.failed_messages || r.waiting_messages ? 'needs a look' : 'ok',
     };
   } catch { return { every_minute_job: 'unknown' }; }
@@ -98,9 +98,14 @@ async function webhook(request, env, ctx) {
   }
   const event = JSON.parse(payload);
   const s = event.data && event.data.object;
+  await rpc(env, 'webhook_seen', {});
 
   if (event.type === 'checkout.session.completed') {
     await recordPaidSession(env, s);
+  } else if (event.type === 'charge.refund.updated' || event.type === 'refund.updated') {
+    if (['failed', 'canceled'].includes(s.status)) {
+      await rpc(env, 'refund_failed', { p_refund: s.id, p_pi: s.payment_intent, p_reason: s.failure_reason || s.status });
+    }
   } else if (event.type === 'checkout.session.expired') {
     await rpc(env, 'checkout_expired', { p_session: s.id });
   }
@@ -153,6 +158,15 @@ export default {
         const { endpoint } = await request.json().catch(() => ({}));
         const msg = typeof endpoint === 'string' && endpoint.length <= 1000 ? await rpc(env, 'latest_for_endpoint', { p_endpoint: endpoint }) : null;
         return json(msg || { title: 'Midwest FC', body: 'Open the app for the latest update.' });
+      }
+      if (path === '/api/confirm' && request.method === 'POST') {
+        // The player is back from Stripe. Ask Stripe right away instead of waiting for its message.
+        const user = await getUser(env, bearer(request));
+        if (!user) return json({ error: 'Please sign in again.' }, 401);
+        const { game_id } = await request.json().catch(() => ({}));
+        const id = await rpc(env, 'open_session', { p_user: user.id, p_game: Number(game_id) || 0 });
+        if (id) await recordPaidSession(env, await stripe(env, 'GET', `/checkout/sessions/${id}`));
+        return json({ ok: true });
       }
       if (path === '/api/kick' && request.method === 'POST') {
         // After a player or the organizer changes something, process refunds/messages right away.

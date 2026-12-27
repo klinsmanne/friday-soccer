@@ -118,6 +118,14 @@ function fakeSmtp(script) {
   const env = { SUPABASE_URL: 'https://db.example', SUPABASE_ANON_KEY: 'pk', SUPABASE_SERVICE_KEY: 'sb_secret_x',
                 STRIPE_SECRET_KEY: 'sk_test_x', SITE_URL: 'https://soccer.example/' };
   const ctx = { waitUntil() {} };
+  const cal = (q) => worker.fetch(new Request(`https://soccer.example/api/calendar?${q}`), env, ctx);
+  const t0 = Math.floor(Date.now() / 1000 / 3600) * 3600 + 86400;
+  const file = await cal(`start=${t0}&end=${t0 + 5400}&title=<b>x&location=evil`);
+  const ics = await file.text();
+  assert.match(file.headers.get('Content-Type'), /^text\/calendar/);
+  assert.match(ics, /^BEGIN:VCALENDAR\r\n/); assert.ok(!/evil|<b>/.test(ics)); ok('calendar file: only the times come from the link');
+  for (const q of ['', 'start=1&end=2', `start=${t0}&end=${t0}`, `start=${t0}&end=${t0 + 99999}`, `start=${t0}%0D%0AX:1&end=${t0 + 60}`]) assert.equal((await cal(q)).status, 404);
+  ok('calendar file: odd links are refused');
   let r = await worker.fetch(new Request('https://soccer.example/api/checkout', { method: 'POST' }), env, ctx);
   assert.equal(r.status, 401); ok('checkout requires sign-in');
   r = await worker.fetch(new Request('https://soccer.example/api/checkout', { method: 'POST', headers: { Authorization: `Bearer ${goodToken}` }, body: JSON.stringify({ game_id: 7 }) }), env, ctx);

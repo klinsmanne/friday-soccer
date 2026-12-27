@@ -31,7 +31,8 @@ All times are US Central. Only the owner changes a rule; when one changes, updat
   until a day after the game.
 
 ## Waitlist
-- Joining is free. When a spot opens, the next person is offered it for 2 hours, or 30 minutes on game day.
+- Joining is free. When a spot opens, the next person is offered it for 2 hours, or 30 minutes in the last 6 hours before kickoff
+  (from 4 PM for a 10 PM game). Not yet confirmed by the owner; this said "on game day" until 2026-12-27, but the app always worked this way.
 - The offer clock pauses from 10 PM to 9 AM. An unpaid offer goes to the next person.
 
 ## Organizers

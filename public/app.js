@@ -20,6 +20,8 @@ const whenDay = (iso) => `${timeOf(iso)} ${dayOf(iso)}`; // 10:00 AM Mon, Oct 19
 const badgeHtml = (badges) => (badges || []).map((b) => String(b).startsWith('MOTM')
   ? `<span class="badge b-motm" title="Man of the Match">🏆 ${esc(String(b).replace(' x', ' ×'))}</span>`
   : `<span class="badge b-${esc(String(b).toLowerCase())}">${esc(b)}</span>`).join('');
+// In a game's own lists the group is obvious, so only the trophy is shown.
+const trophyHtml = (badges) => badgeHtml((badges || []).filter((b) => String(b).startsWith('MOTM')));
 function store(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 function stored(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
 
@@ -515,8 +517,8 @@ function chargeTerms(g) {
   if (!g.price_cents) return '';
   const price = money(g.price_cents), by = whenOf(g.drop_deadline_at), left = new Date(g.drop_deadline_at) - Date.now() - (S.skew || 0);
   if (left <= 5 * 60e3) return `Your card is charged ${price} now. If you drop out, you get it back only if someone takes your spot. If we cancel the game, you get a full refund.`;
-  if (left >= 6 * 864e5) return `Your card is charged ${price} now. Drop out before ${timeOf(g.drop_deadline_at)} ${dayOf(g.drop_deadline_at)} for a full refund.`;
-  return `We hold ${price} on your card now and charge it ${by}. Drop out before then and you pay nothing.`;
+  if (left >= 6 * 864e5) return `Your card is charged ${price} now. Drop out before ${timeOf(g.drop_deadline_at)} ${dayOf(g.drop_deadline_at)} for a full refund. After that, you're refunded only if someone takes your spot.`;
+  return `We hold ${price} on your card now and charge it ${by}. Drop out before then and you pay nothing. After that, you're refunded only if someone takes your spot.`;
 }
 // The time limit depends on when the spot opens, so don't promise one of the two.
 const OFFER_TIME = '2 hours, or 30 minutes close to kickoff';
@@ -533,7 +535,7 @@ function actionHtml(v, me) {
   if (active && active.status === 'confirmed') {
     const held = active.pay_state === 'authorized';
     return `<div class="status in">You're in ✓<small>${active.is_manual ? 'Added by the organizer' :
-      held ? `Card on hold for ${price}, charged ${whenOf(g.drop_deadline_at)}` : free ? 'Free game' : 'Paid'}</small></div>
+      held ? `Card on hold for ${price}, charged ${whenOf(g.drop_deadline_at)}` : free ? 'Free game' : new Date(g.drop_deadline_at) - Date.now() - (S.skew || 0) > 0 ? `Paid. Full refund if you drop out by ${whenOf(g.drop_deadline_at)}` : 'Paid'}</small></div>
       ${btn('calendar', 'Add to calendar', 'ghost')}
       ${link('drop', 'I can\'t make it — drop out')}`;
   }
@@ -578,14 +580,24 @@ function actionHtml(v, me) {
 
 const viewsOf = (sec) => sec.views || (sec.view ? [sec.view] : []);
 
+// The spots as a row of shirts, filled as people join. A light one is held for someone who hasn't paid yet.
+// The number beside them says the same, so screen readers skip the shirts.
+function shirtsHtml(v) {
+  const g = v.game, total = g.max_players;
+  if (total > 30) return `<div class="bar"><span style="width:${Math.min(100, Math.round((g.spots_taken / total) * 100))}%"></span></div>`;
+  const kind = (i) => (i < v.confirmed.length ? 'on' : i < g.spots_taken ? 'held' : '');
+  return `<div class="shirts" aria-hidden="true" style="--cols:${total > 12 ? Math.ceil(total / 2) : total}">${Array.from({ length: total }, (_, i) => `<i class="${kind(i)}"></i>`).join('')}</div>`;
+}
+
 function sectionHtml(sec, me) {
   const views = viewsOf(sec);
   const lm = sec.last_motm;
-  const head = `<h2 class="section-title">${esc(sec.category)} ${badgeHtml([sec.badge])}</h2>` +
+  const head = `<h2 class="section-title">${esc(sec.category)}</h2>` +
     (lm && lm.winners ? `<a class="motm-line" href="#/motm"><span class="ico">🏆</span><span class="txt"><small>Man of the Match · ${esc(dayOf(lm.kickoff_at))}</small>
       <b>${lm.winners.map((w) => esc(w.name) + (w.me ? ' (you!)' : '')).join(' & ')}</b></span><span class="chev">›</span></a>` : '');
   if (!views.length) {
-    return `${head}<section class="card center muted">No ${esc(sec.category)} are scheduled yet. You'll get an email when sign-ups open.</section>`;
+    return `${head}<section class="card game empty"><div class="kicker">Next game</div><h1>Coming soon</h1>
+      <div class="meta">No ${esc(sec.category)} are scheduled yet. You'll get an email when sign-ups open.</div></section>`;
   }
   return head + views.map((v) => gameBlockHtml(v, me)).join('') +
     (sec.upcoming.length ? `<section class="card"><details data-cat="${esc(sec.category_id)}"><summary>Upcoming ${esc(sec.category)} (${sec.upcoming.length})</summary>
@@ -596,31 +608,30 @@ function sectionHtml(sec, me) {
 
 function gameBlockHtml(v, me) {
   const g = v.game;
-  const pct = Math.min(100, Math.round((g.spots_taken / g.max_players) * 100));
   const lateDrop = v.my && v.my.status === 'dropped' && v.my.late_drop_refund === 'pending'
     ? `<div class="notice warn">You dropped after the deadline. If someone takes your spot, you'll be refunded automatically.</div>` : '';
-  const names = (list, extra) => list.map((p) => `<li class="${p.me ? 'me' : ''}"><span class="nm">${esc(p.name)}</span>${badgeHtml(p.badges)}${extra(p)}${p.me ? ' <span class="tag">You</span>' : ''}</li>`).join('');
+  const names = (list, extra) => list.map((p) => `<li class="${p.me ? 'me' : ''}"><span class="nm">${esc(p.name)}</span>${trophyHtml(p.badges)}${extra(p)}${p.me ? ' <span class="tag">You</span>' : ''}</li>`).join('');
   const left = g.max_players - g.spots_taken;
   return `<div class="game-block"><div class="game-main">${lateDrop}
     <section class="card game">
       <div class="kicker">${g.is_test ? 'Test game · practice sign-up' : g.phase === 'cancelled' ? 'Next game' : howSoon(g.kickoff_at)}</div>
       <h1>${esc(dayOf(g.kickoff_at))}</h1>
       <div class="meta">${esc(timeOf(g.kickoff_at))} – ${esc(timeOf(g.ends_at))} · ${esc(g.location)}</div>
-      <div class="spots"><b>${g.spots_taken}</b><span class="of">/${g.max_players}</span><span class="label">spots taken${g.phase === 'open' && left > 0 && left <= 5 ? ` · <b class="few">${left} left</b>` : ''}${g.waitlist_count ? ` · ${g.waitlist_count} waiting` : ''}</span></div>
-      <div class="bar"><span style="width:${pct}%"></span></div>
+      ${g.phase === 'cancelled' ? '' : `<div class="spots"><b>${g.spots_taken}</b><span class="of">/${g.max_players}</span><span class="label">spots taken${g.phase === 'open' && left > 0 && left <= 5 ? ` · <b class="few">${left} left</b>` : ''}${g.waitlist_count ? ` · ${g.waitlist_count} waiting` : ''}</span></div>
+      ${shirtsHtml(v)}`}
       ${actionHtml(v, me)}
     </section></div>
-    <div class="game-lists"><section class="card">
+    <div class="game-lists">${`${g.phase === 'cancelled' || !(v.confirmed.length || (v.reserved || []).length || v.paying_count) ? '' : `<section class="card">
       <h2>Playing (${v.confirmed.length})</h2>
       ${v.confirmed.length ? `<ol class="names">${names(v.confirmed, () => '')}</ol>`
-        : `<p class="muted">No one yet${g.phase === 'open' ? ' — be the first!' : '.'}</p>`}
+        : ''}
       ${(v.reserved || []).length ? `<p class="muted small" style="margin-bottom:4px">Spots saved (waiting for payment):</p>
-        <ul class="names reserved">${v.reserved.map((p) => `<li class="${p.me ? 'me' : ''}"><span class="nm">${esc(p.name)}</span>${badgeHtml(p.badges)}
+        <ul class="names reserved">${v.reserved.map((p) => `<li class="${p.me ? 'me' : ''}"><span class="nm">${esc(p.name)}</span>${trophyHtml(p.badges)}
           <span class="tag warn">${p.reason === 'motm' ? '🏆 MOTM spot' : 'Saved'}</span>${p.me ? ' <span class="tag">You</span>' : ''}</li>`).join('')}</ul>` : ''}
       ${v.paying_count ? `<p class="muted small">+ ${v.paying_count} paying right now</p>` : ''}
-    </section>
-    ${v.waitlist.length ? `<section class="card"><h2>Waitlist (${v.waitlist.length})</h2>
-      <ol class="names">${names(v.waitlist, (p) => (p.offered ? ' <span class="tag warn">Spot offered</span>' : ''))}</ol></section>` : ''}</div></div>`;
+    </section>`}
+    ${v.waitlist.length && g.phase !== 'cancelled' ? `<section class="card"><h2>Waitlist (${v.waitlist.length})</h2>
+      <ol class="names">${names(v.waitlist, (p) => (p.offered ? ' <span class="tag warn">Spot offered</span>' : ''))}</ol></section>` : ''}`.trim()}</div></div>`;
 }
 
 function renderHome() {
@@ -656,19 +667,14 @@ function renderHome() {
   const needsTap = h.sections.some((s) => viewsOf(s).some((v) => v.my && ['holding', 'offered'].includes(v.my.status)
     || (v.game.phase === 'open' && !(v.my && ['confirmed', 'waitlisted'].includes(v.my.status)))));
   const ballots = (h.motm_ballots || []).map(ballotHtml).join('');
-  const html = `${topBar()}
+  const html = `${topBar(`<div class="me-line"><span>${esc(h.me.full_name)}</span>${trophyHtml(h.me.badges)}</div>`)}
     ${banner}${adminNote}
-    <div class="me-line">${esc(h.me.full_name)} ${badgeHtml(h.me.badges)}</div>
     ${pendingOther.length ? `<div class="notice info small">Waiting for approval: ${pendingOther.map((m) => esc(m.category)).join(', ')}</div>` : ''}
     ${needsTap ? '' : ballots}
     ${waiting ? pushCard() : ''}
     ${h.sections.map((s) => sectionHtml(s, h.me)).join('')}
     ${needsTap ? ballots : ''}
-    ${waiting ? '' : pushCard()}
-    <section class="card small muted"><details data-cat="how"><summary>How it works</summary>
-      First come, first served. Drop before the deadline (shown on your spot) for a full refund; after that you're only refunded if someone takes your spot.
-      If the game is full, join the waitlist for free and we'll notify you if a spot opens.
-    </details></section>`;
+    ${waiting ? '' : pushCard()}`;
 
   // Redrawing would interrupt someone reading, scrolling or using a screen reader, so only do it when something changed.
   const look = html.replace(/(class="countdown"[^>]*>)[^<]*/g, '$1');
@@ -783,7 +789,7 @@ async function handleAction(act, gameId, btn) {
 function ballotHtml(b) {
   const voted = b.candidates.find((c) => c.id === b.my_vote);
   const list = `<div class="vote-list">${b.candidates.map((c) => `<button class="vote ${c.id === b.my_vote ? 'on' : ''}" aria-pressed="${c.id === b.my_vote}" data-vote="${b.game_id}" data-who="${c.id}">
-      <span>${esc(c.name)} ${badgeHtml(c.badges)}</span>${c.id === b.my_vote ? '<span class="tick">✓</span>' : ''}</button>`).join('')}</div>`;
+      <span>${esc(c.name)} ${trophyHtml(c.badges)}</span>${c.id === b.my_vote ? '<span class="tick">✓</span>' : ''}</button>`).join('')}</div>`;
   return `<section class="card ballot">
     <div class="kicker">⭐ Vote · Man of the Match</div>
     <h2>${esc(b.category)} · ${esc(dayOf(b.kickoff_at))}</h2>
@@ -1002,7 +1008,7 @@ async function adminGame(shell, gameId) {
     </div>` : ''}
     ${['open', 'upcoming'].includes(g.phase) ? '<button class="btn secondary" id="share" style="margin-bottom:14px">Share in the group chat</button>' : ''}
     ${listCard('Playing', playing, 'No one yet.')}
-    ${listCard('Waitlist', waiting, 'Empty.')}
+    ${waiting.length ? listCard('Waitlist', waiting, '') : ''}
     ${m.state && m.state !== 'skipped' ? `<section class="card"><h2>🏆 Man of the Match</h2>
       <p class="muted small" style="margin-top:0">${m.state === 'open' ? `Voting open until ${esc(whenDay(m.closes_at))}` : 'Voting closed'} · ${m.voters} of ${m.players} players voted</p>
       ${m.tally.length ? m.tally.map((t) => `<div class="row-item"><div class="who"><b>${esc(t.name)}</b></div>${t.winner ? '<span class="tag">Winner</span>' : ''}<b>${t.votes}</b></div>`).join('') : '<p class="muted">No votes yet.</p>'}

@@ -106,7 +106,7 @@ try {
   await boss.locator('.person', { hasText: 'splayer' }).locator('text=Manage').click();
   await boss.click('text=Change mobile number'); await boss.fill('#np', '312 555 0199'); await boss.click('.modal button:has-text("Save")');
   await see(boss, '(312) 555-0199'); ok('the organizer changes a member’s number');
-  await goto(player, '#/profile'); await player.locator('#p[readonly]').waitFor(); await player.fill('#n', 'Sam Player'); await player.click('button:has-text("Save")'); await see(player, 'How it works');
+  await goto(player, '#/profile'); await player.locator('#p[readonly]').waitFor(); await player.fill('#n', 'Sam Player'); await player.click('button:has-text("Save")'); await see(player, 'Coming soon');
 
   // Scheduling
   await goto(boss, '#/admin/games');

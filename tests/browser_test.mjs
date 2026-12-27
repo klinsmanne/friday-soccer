@@ -209,7 +209,14 @@ try {
   await goto(player, '#/'); await player.click('text=drop out');
   await see(player, "You'll get your $8.05 back"); await screen(player, 'drop');
   await player.click('text=Yes, drop me'); await see(player, 'Sign up & pay $8.05'); ok('the player drops out');
+  await player.click('text=Sign up & pay $8.05'); await see(player, "you're in!");
   await goto(boss, '#/admin/games'); await boss.click('a:has-text("Fri, Oct 16")');
+  await boss.click('[data-reorder]:has-text("Done")');   // left on from the reordering above
+  await boss.click('.row-item:has-text("Sam Player") [data-person]'); await boss.click('text=Remove from this game'); await boss.click('text=Remove, no refund');
+  await boss.locator('.row-item:has-text("Sam Player") [data-person]').waitFor({ state: 'detached' });
+  await boss.click('summary:has-text("Dropped / removed")'); await boss.click('[data-refund]'); await screen(boss, 'refund');
+  await boss.click('.modal button:has-text("Refund")'); await boss.locator('[data-refund]').waitFor({ state: 'detached' });
+  await boss.click('summary:has-text("Dropped / removed")'); await see(boss, 'Refunding'); ok('the organizer refunds someone after removing them');
   await boss.click('#cancel-game'); await boss.click('text=bad weather');
   await see(boss, 'Cancelled'); ok('the organizer cancels the game');
   await player.reload(); await see(player, 'Game cancelled'); await screen(player, 'cancelled');

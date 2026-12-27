@@ -7,7 +7,7 @@ $PSQL <<'SQL' >/dev/null
 delete from stripe_tasks; delete from outbox; delete from payment_events; delete from registrations; delete from games;
 select make_game('friday', '2026-10-16');
 insert into auth.users (id, email, raw_user_meta_data) select gen_random_uuid(), 'race' || i || '@example.com', auth.test_invited() from generate_series(1, 40) i;
-update profiles set full_name = 'Racer', waiver_accepted_at = now(), blocked = false where email like 'race%';
+update profiles set full_name = 'Racer', waiver_accepted_at = now(), waiver_version = 2, blocked = false where email like 'race%';
 insert into memberships (user_id, category_id, status) select id, 'friday', 'approved' from profiles where email like 'race%';
 SQL
 GAME=$($PSQL -t -A -c "select id from games limit 1")
@@ -27,7 +27,7 @@ pids3=()
 i=0
 for u in $($PSQL -t -A -c "select id from auth.users where email like 'race%' order by id"); do
   n=$((i / 2 + 1)); i=$((i + 1))
-  $PSQL -c "set request.jwt.claim.sub = '$u'" -c "select redeem_invite('312556$(printf %04d $n)', 'Racer', true, 'race-$n')" >/dev/null &
+  $PSQL -c "set request.jwt.claim.sub = '$u'" -c "select redeem_invite('312556$(printf %04d $n)', 'Racer', true, 'race-$n', 2)" >/dev/null &
   pids3+=($!)
 done
 for p in "${pids3[@]}"; do wait $p; done
@@ -45,3 +45,24 @@ done
 for p in "${pids2[@]}"; do wait $p || { echo "FAILED race: payment pages got in each other's way"; exit 1; }; done
 LEFT=$($PSQL -t -A -c "select count(*) from stripe_tasks where kind = 'expire_session' and registration_id = $REG")
 if [ "$LEFT" = "100" ]; then echo "ok - 4 devices, 101 payment pages: every replaced page is closed"; else echo "FAILED race: $LEFT of 100 replaced pages closed"; exit 1; fi
+
+# A payment that lands while the organizer is deleting that person: the organizer still gets to decide about the refund.
+$PSQL -c "update registrations set status = 'removed' where status in ('confirmed','offered','waitlisted')" >/dev/null
+WHO=$($PSQL -t -A -c "select user_id from registrations where id = $REG")
+$PSQL -c "update profiles set is_admin = true, blocked = false where id = (select min(id::text)::uuid from profiles where id <> '$WHO')" >/dev/null
+BOSS=$($PSQL -t -A -c "select id from profiles where is_admin and id <> '$WHO' order by id limit 1")
+T="set test.now = '2026-10-12 14:05 America/Chicago'"
+$PSQL -c "$T" -c "begin" -c "select payment_completed(null, $REG, 'pi_late', 805, true)" -c "select pg_sleep(1)" -c "commit" >/dev/null &
+pay=$!
+sleep 0.4
+OUT=$($PSQL -c "$T" -c "set request.jwt.claim.sub = '$BOSS'" -c "select admin_delete_person('$WHO')" 2>&1 || true)
+wait $pay
+if [[ "$OUT" == *"just paid for a spot"* ]]; then echo "ok - someone who pays during their deletion is not deleted"; else echo "FAILED race: $OUT"; exit 1; fi
+
+# The every-minute job never waits for, or gets stuck with, an organizer who is changing the same person.
+$PSQL -c "update profiles set delete_requested_at = clock() where id = '$WHO'" >/dev/null
+$PSQL -c "begin" -c "select 1 from profiles where id = '$WHO' for update" -c "select pg_sleep(2)" -c "commit" >/dev/null &
+hold=$!
+sleep 0.4
+if $PSQL -c "set statement_timeout = '1s'" -c "select finish_deletions()" >/dev/null 2>&1; then echo "ok - the every-minute job skips someone an organizer is changing"; else echo "FAILED race: finish_deletions waited"; exit 1; fi
+wait $hold

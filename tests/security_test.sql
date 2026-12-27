@@ -10,7 +10,7 @@ create function pg_temp.refused(q text, what text) returns void language plpgsql
   $$ begin begin execute q; exception when others then raise notice 'ok - % (%)', what, sqlerrm; return; end; raise exception 'FAILED: %', what; end $$;
 select set_config('test.now', '2026-10-13 15:00 America/Chicago', false);
 insert into auth.users (id, email, raw_user_meta_data) select pg_temp.u(i), case when i = 1 then 'organizer@example.com' else 'p' || i || '@example.com' end, auth.test_invited() from generate_series(1, 5) i;
-update profiles set full_name = 'P', waiver_accepted_at = now();
+update profiles set full_name = 'P', waiver_accepted_at = now(), waiver_version = 2;
 insert into memberships (user_id, category_id, status) select id, 'friday', 'approved' from profiles where id <> pg_temp.u(5);
 create temp table t as select (make_game('friday', '2026-10-16')).id as g;
 
@@ -105,6 +105,6 @@ select admin_delete_idea((select min(id) from ideas));
 select pg_temp.check((select count(*) = 4 from ideas), 'organizers delete an idea');
 insert into auth.users (id, email, raw_user_meta_data) values (pg_temp.u(9), 'p9@example.com', auth.test_invited());
 insert into ideas (user_id, body) values (pg_temp.u(9), 'x');
-delete from auth.users where id = pg_temp.u(9);
-select pg_temp.check((select count(*) = 4 from ideas), 'a person''s ideas go when their account does');
+select admin_delete_person(pg_temp.u(9));
+select pg_temp.check((select count(*) = 4 from ideas) and not exists (select 1 from auth.users where id = pg_temp.u(9)), 'a person''s ideas go when their account does');
 do $$ begin raise notice 'ALL SECURITY RULE TESTS PASSED'; end $$;

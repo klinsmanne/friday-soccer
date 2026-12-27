@@ -1,8 +1,5 @@
 // Midwest FC — the website players and organizers use.
 const TZ = 'America/Chicago';
-const WAIVER = 'I understand that playing soccer involves a risk of injury. I am choosing to play voluntarily, ' +
-  'I am responsible for my own health and safety, and I agree not to hold the organizer or other players ' +
-  'responsible for injuries that happen during the game, to the extent the law allows.';
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 const S = { cfg: null, session: null, home: null, homeAt: 0, skew: 0, asked: 0, applied: 0, login: 0, routes: 0, pages: {}, email: '', refreshing: null };
@@ -163,6 +160,7 @@ async function rpc(fn, args = {}) {
   if (!r.ok) {
     let m = 'Something went wrong. Please try again.';
     try { m = JSON.parse(text).message || m; } catch {}
+    if (m === 'Please sign in again.') signedOut();     // their account was deleted
     throw new Error(m);
   }
   return text ? JSON.parse(text) : null;
@@ -245,6 +243,9 @@ function showTabs(page) {
     <svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[icon]}</svg><span>${label}</span>${k === 'admin' && waiting ? `<span class="dot" aria-label="${waiting} waiting">${waiting}</span>` : ''}</a>`).join('');
 }
 
+// Refunds, privacy and how to reach us. People need this before they sign in or pay, so it is a page of its own.
+const FOOT = '<p class="center small muted"><a href="/privacy">Privacy, refunds and contact</a></p>';
+
 function topBar(right = '') {
   return `<header class="top"><a class="brand" href="#/"><img src="/icons/icon-192.png" alt="">Midwest FC</a>${right}</header>`;
 }
@@ -323,7 +324,7 @@ function renderSignIn(step, error = '') {
         <button class="btn" type="submit">Send my code</button>
         <div class="err" role="alert">${esc(error)}</div>
         ${invited ? '' : '<p class="muted small center">Midwest FC is invite-only. New here? Open the personal link the organizer sent you.</p>'}
-      </form>`;
+      </form>${FOOT}`;
     const f = document.getElementById('f');
     f.onsubmit = async (e) => {
       e.preventDefault();
@@ -368,10 +369,12 @@ const showPhone = (p) => String(p || '').replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '
 
 function renderProfile(first) {
   const h = S.home, me = h.me, joining = me.in_club === false;
+  const updating = first && !joining && me.full_name;   // a member who only has to accept a new waiver
   const requestable = first ? [] : h.memberships.filter((m) => !['pending', 'approved'].includes(m.status));
   const statusText = { approved: 'Member', pending: 'Waiting for approval', declined: 'Not approved', removed: 'Removed' };
   app.innerHTML = `${first ? '' : topBar('<a class="iconbtn" href="#/">Done</a>')}
-    ${first ? `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>Join Midwest FC</h1><p class="muted">Tell us who you are.${joining ? ' The organizer approves new players, and we\'ll email you when you\'re in.' : ''}</p></div>` : ''}
+    ${first ? `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>${updating ? 'One quick thing' : 'Join Midwest FC'}</h1>
+      <p class="muted">${updating ? 'Our waiver has changed. Please read it and accept it to carry on.' : 'Tell us who you are.'}${joining ? ' The organizer approves new players, and we\'ll email you when you\'re in.' : ''}</p></div>` : ''}
     <form class="card" id="f">
       ${first ? '' : '<h2>Your profile</h2>'}
       <label for="n">${first ? 'Full name' : 'Name other players see'}</label>
@@ -387,12 +390,14 @@ function renderProfile(first) {
       ${requestable.length ? `<label>Ask to join</label>
         ${requestable.map((m) => `<label class="check"><input type="checkbox" name="req" value="${esc(m.category_id)}"> ${esc(m.category)}</label>`).join('')}
         <p class="muted small">The organizer approves requests. You'll get an email once you're in.</p>` : ''}
-      ${me.waiver ? '' : `<div class="waiver">${esc(WAIVER)}</div>
-        <label class="check"><input type="checkbox" id="w" required> I have read and agree to this</label>`}
+      ${me.waiver ? '' : `<div class="waiver">${esc(h.waiver.text)}</div>
+        <label class="check"><input type="checkbox" id="w" required> I am 18 or older, and I have read and agree to this</label>`}
+      ${first ? `<p class="muted small">How we use your details: <a href="/privacy">privacy, refunds and contact</a>.</p>` : ''}
       <button class="btn" type="submit" style="margin-top:18px">${first ? (joining ? 'Send my request' : 'Continue') : 'Save'}</button>
       <div class="err" id="f-err" role="alert"></div>
-      ${first && !joining ? '' : `<p class="center small muted">Signed in as ${esc(me.email)} · <button class="linkbtn" type="button" id="out">Sign out</button></p>`}
-    </form>${!first && h.sections.length ? ideaLink() : ''}`;
+      ${updating ? '<p class="muted small">Don\'t agree? Email <a href="mailto:ackerman.elitesoccer@gmail.com">ackerman.elitesoccer@gmail.com</a> and we\'ll sort out any game you\'ve paid for.</p>' : ''}
+      ${first && !joining && !updating ? '' : `<p class="center small muted">Signed in as ${esc(me.email)} · <button class="linkbtn" type="button" id="out">Sign out</button></p>`}
+    </form>${first ? '' : (h.sections.length ? ideaLink() : '') + FOOT}`;
   const f = document.getElementById('f');
   const out = document.getElementById('out');
   if (out) out.onclick = signOut;
@@ -403,11 +408,13 @@ function renderProfile(first) {
     f.querySelectorAll('.err').forEach((x) => { x.textContent = ''; }); f.p.removeAttribute('aria-invalid');
     try {
       if (me.in_club === false) {
-        const r = await rpc('redeem_invite', { p_phone: f.p.value, p_full_name: f.n.value, p_accept_waiver: !!me.waiver || f.w.checked, p_token: stored('fs_invite') });
+        const r = await rpc('redeem_invite', { p_phone: f.p.value, p_full_name: f.n.value, p_accept_waiver: !!me.waiver || f.w.checked, p_token: stored('fs_invite'),
+          p_waiver_version: h.waiver ? h.waiver.version : null });
         if (r.state) { store('fs_invite', null); return renderBadInvite(r.state); }
         if (r.error) throw Object.assign(new Error(r.error), { field: r.field });
         kick();
-      } else await rpc('save_profile', { p_full_name: f.n.value, p_phone: f.p.value, p_accept_waiver: !!(f.w && f.w.checked), p_request: req.length ? req : null });
+      } else await rpc('save_profile', { p_full_name: f.n.value, p_phone: f.p.value, p_accept_waiver: !!(f.w && f.w.checked), p_request: req.length ? req : null,
+        p_waiver_version: h.waiver ? h.waiver.version : null });
       if (req.length) kick();
       S.home = null; location.hash = '#/'; toast(req.length || joining ? 'Request sent ✓' : 'Saved'); route();
     } catch (err) {
@@ -479,7 +486,7 @@ async function fetchHome() {
 }
 function savedHome() {
   const c = stored('fs_home');
-  const recent = c && c.home && c.home.me && Array.isArray(c.home.sections) && Date.now() - c.at < 12 * 3600e3;
+  const recent = c && c.home && c.home.me && (c.home.me.waiver || c.home.waiver) && Array.isArray(c.home.sections) && Date.now() - c.at < 12 * 3600e3;
   // A game that has finished since then would look wrong, so wait for the real answer instead.
   return recent && c.home.sections.every((s) => viewsOf(s).every((v) => new Date(v.game.ends_at) > Date.now())) ? c : null;
 }
@@ -1274,7 +1281,7 @@ async function adminMembers(shell) {
       <input type="text" id="q" placeholder="Search name, number or email" style="margin:8px 0">
       <div id="pl">${everyone.map((p) => `<div class="person" data-q="${esc(`${p.name || ''} ${(p.invited || {}).name || ''} ${p.email} ${p.phone || ''} ${showPhone(p.phone)}`.toLowerCase())}"
           data-cats="${cats.filter((c) => (p.memberships[c.id] || {}).status === 'approved').map((c) => c.id).join(' ')}">
-        <div class="row-item"><div class="who"><b>${esc(p.name || '(no name yet)')} ${approvedBadges(p)}${p.is_admin ? ' <span class="tag">Organizer</span>' : ''}${p.blocked ? ' <span class="tag bad">Blocked</span>' : ''}</b>
+        <div class="row-item"><div class="who"><b>${esc(p.name || '(no name yet)')} ${approvedBadges(p)}${p.is_admin ? ' <span class="tag">Organizer</span>' : ''}${p.deleting ? ' <span class="tag warn">Being deleted</span>' : p.blocked ? ' <span class="tag bad">Blocked</span>' : ''}</b>
           <span>${p.phone ? esc(showPhone(p.phone)) + ' · ' : ''}${esc(p.email)} · ${p.games_played} game(s)</span>
           ${p.invited && p.invited.name && p.invited.name !== p.name ? `<span>Invited as <b class="inline">${esc(p.invited.name)}</b></span>` : ''}</div>
           <button class="mini" data-more="${p.id}">Manage</button></div>
@@ -1351,9 +1358,10 @@ async function adminMembers(shell) {
         if (st === 'approved') buttons.push({ label: `Remove from ${c.name}`, cls: 'secondary', value: ['removed', c.id] });
         else buttons.push({ label: `Approve for ${c.name}`, cls: 'dark', value: ['approved', c.id] });
       });
-      if (!isMe) buttons.push({ label: p.is_admin ? 'Remove as organizer' : 'Make organizer', cls: 'secondary', value: ['org', !p.is_admin] });
-      if (!isMe && !p.is_admin) buttons.push({ label: p.blocked ? 'Unblock' : 'Block', cls: p.blocked ? 'secondary' : 'danger', value: ['block', !p.blocked] });
+      if (!isMe && !p.deleting) buttons.push({ label: p.is_admin ? 'Remove as organizer' : 'Make organizer', cls: 'secondary', value: ['org', !p.is_admin] });
+      if (!isMe && !p.is_admin) buttons.push({ label: p.deleting ? 'Keep them after all' : p.blocked ? 'Unblock' : 'Block', cls: p.blocked ? 'secondary' : 'danger', value: ['block', !p.blocked] });
       buttons.push({ label: 'Change mobile number', cls: 'secondary', value: ['phone'] });
+      if (!isMe && !p.is_admin && !p.deleting) buttons.push({ label: 'Delete for good', cls: 'danger', value: ['delete'] });
       buttons.push({ label: 'Close', cls: 'secondary', value: null });
       const statusLine = cats.map((c) => `${esc(c.name)}: <b>${esc((p.memberships[c.id] || {}).status || 'not a member')}</b>`).join('<br>');
       const choice = await modal({ title: p.name || p.email, text: `${esc(p.email)}${p.phone ? '<br>' + esc(showPhone(p.phone)) : ''}${p.invited && p.invited.name ? `<br>Invited as <b>${esc(p.invited.name)}</b>` : ''}<br>${statusLine}`, buttons });
@@ -1364,6 +1372,13 @@ async function adminMembers(shell) {
             buttons: [{ label: 'Save', cls: 'dark', value: true }, { label: 'Cancel', cls: 'secondary', value: false }] });
           if (!f || !f.phone) return;
           await rpc('admin_set_phone', { p_user: p.id, p_phone: f.phone });
+        } else if (choice[0] === 'delete') {
+          if (!await modal({ title: `Delete ${p.name || p.email}?`, text: 'Their account, sign-ups and votes are deleted for good. Payment records stay without their name, '
+              + 'and the waiver they accepted is kept for 3 years. If you only want to keep them out, block them instead.',
+            buttons: [{ label: 'Delete for good', cls: 'danger', value: true }, { label: 'Cancel', cls: 'secondary', value: false }] })) return;
+          const r = await rpc('admin_delete_person', { p_user: p.id });
+          kick(); toast(r.done ? 'Deleted' : r.problem ? 'They\'re locked out, but deleting them hit a problem. The app keeps trying.' : 'They\'re locked out now, and will be deleted once their payments are settled.', 6000);
+          S.home = await rpc('get_home'); return adminMembers(shell);
         } else if (choice[0] === 'org') await rpc('admin_set_organizer', { p_user: p.id, p_on: choice[1] });
         else if (choice[0] === 'block') await rpc('admin_block', { p_user: p.id, p_blocked: choice[1] });
         else await rpc('admin_set_membership', { p_user: p.id, p_category: choice[1], p_status: choice[0] });

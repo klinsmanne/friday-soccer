@@ -336,3 +336,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input[type=checkbo
 .game-block:has(> .game-lists:empty) { grid-template-columns: 1fr; }
 .row-item .who .badge, .row-item .who .tag { overflow: visible; vertical-align: 2px; }
 .game .meta + .status { margin-top: 16px; }
+/* ---------- privacy page ---------- */
+.page h1 { font-size: 36px; text-transform: uppercase; line-height: 1.05; margin: 14px 0 16px; }
+.page ul { padding-left: 20px; margin: 10px 0; }
+.page li { margin: 6px 0; }

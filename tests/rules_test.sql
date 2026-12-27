@@ -28,7 +28,7 @@ create or replace function pg_temp.fri(d text) returns bigint language sql as
 
 -- 1. Friday game slots Oct 16 – Dec 25, sign-ups open Monday 2 PM
 select pg_temp.as_user(1);
-select pg_temp.check((save_profile('The Organizer', null, true, null)->>'ok') = 'true', 'organizer needs no membership request');
+select pg_temp.check((save_profile('The Organizer', null, true, null, 2)->>'ok') = 'true', 'organizer needs no membership request');
 select pg_temp.check((admin_add_games('friday', '2026-10-16', '2026-12-25', null)->>'added')::int = 11, '11 Friday games Oct 16 – Dec 25');
 select pg_temp.check((select kickoff_at = '2026-10-16 22:00 America/Chicago' from games where id = pg_temp.fri('2026-10-16')), 'game 1 is Fri Oct 16, 10 PM CT');
 select pg_temp.check((select opens_at = '2026-10-12 14:00 America/Chicago' from games where id = pg_temp.fri('2026-10-16')), 'sign-ups open Monday Oct 12, 2 PM');
@@ -40,7 +40,7 @@ select pg_temp.check((admin_add_games('friday', '2026-10-16', '2026-10-16', null
 
 -- 2. Membership: invited by the organizer; asking for another group still needs approval
 select pg_temp.as_user(2);
-do $$ begin perform save_profile('Player 2', null, true, array['friday']); raise exception 'FAILED: joined without an invitation';
+do $$ begin perform save_profile('Player 2', null, true, array['friday'], 2); raise exception 'FAILED: joined without an invitation';
 exception when others then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok - nobody joins without an invitation'; end $$;
 create or replace function pg_temp.join_club(i int, cats text[]) returns void language plpgsql as $$
 declare tok text; ph text := '312555' || lpad(i::text, 4, '0');
@@ -48,8 +48,8 @@ begin
   perform pg_temp.as_user(1);
   tok := admin_invite(ph, null, cats)->>'token';
   perform pg_temp.as_user(i);
-  if redeem_invite(ph, 'Player ' || i, true, tok)->>'ok' is distinct from 'true' then raise exception 'FAILED: player % could not join', i; end if;
-  perform save_profile('Player ' || i, ph, true, null);
+  if redeem_invite(ph, 'Player ' || i, true, tok, 2)->>'ok' is distinct from 'true' then raise exception 'FAILED: player % could not join', i; end if;
+  perform save_profile('Player ' || i, ph, true, null, 2);
 end $$;
 select pg_temp.as_user(22);
 select pg_temp.check(jsonb_array_length(get_home()->'sections') = 0, 'someone who was not invited sees no games or names');

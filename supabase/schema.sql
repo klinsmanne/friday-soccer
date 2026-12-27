@@ -252,6 +252,21 @@ create table if not exists public.invites (
   used_by     uuid references public.profiles (id) on delete set null
 );
 
+-- Proof of what each person agreed to: the exact waiver text, kept apart from the profile so it outlives a deleted account.
+create table if not exists public.waiver_acceptances (
+  id           bigint generated always as identity primary key,
+  user_id      uuid references public.profiles (id) on delete set null,
+  full_name    text not null,
+  email        text not null,
+  version      int  not null,
+  waiver_text  text not null,
+  accepted_at  timestamptz not null default now(),
+  deleted_at   timestamptz                                -- when the person's account was deleted
+);
+create index if not exists waiver_acceptances_user on public.waiver_acceptances (user_id);
+alter table public.profiles add column if not exists waiver_version int;                -- the version they last accepted
+alter table public.profiles add column if not exists delete_requested_at timestamptz;   -- being deleted, once their payments are settled
+
 -- Lock every table down: the website never reads tables directly,
 -- only through the functions below.
 alter table public.settings            enable row level security;
@@ -269,6 +284,7 @@ alter table public.motm_votes          enable row level security;
 alter table public.motm_winners        enable row level security;
 alter table public.ideas               enable row level security;
 alter table public.invites             enable row level security;
+alter table public.waiver_acceptances  enable row level security;
 revoke all on all tables in schema public from anon, authenticated;
 revoke all on all sequences in schema public from anon, authenticated;
 
@@ -611,6 +627,7 @@ begin
   select * into p from profiles where id = uid;
   if not found then
     select email into em from auth.users where id = uid;
+    if not found then raise exception 'Please sign in again.'; end if;      -- their account was deleted
     insert into profiles (id, email, is_admin)
     values (uid, coalesce(em,''), is_organizer_email(em))
     on conflict (id) do nothing;
@@ -668,7 +685,9 @@ end $$;
 -- Problems are returned, not raised, so that wrong numbers stay counted. Name and waiver come along, so nobody can
 -- use up an invitation without them.
 -- The person then waits for the organizer to approve them, once. After that they stay in until an organizer removes them.
-create or replace function public.redeem_invite(p_phone text, p_full_name text, p_accept_waiver boolean, p_token text default null)
+drop function if exists public.redeem_invite(text, text, boolean, text);     -- replaced by the one below
+create or replace function public.redeem_invite(p_phone text, p_full_name text, p_accept_waiver boolean, p_token text default null,
+                                                p_waiver_version int default null)
 returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare p profiles := me(); i invites; tok text := p_token; st text; cat text; ph text := norm_phone(p_phone);
@@ -689,8 +708,8 @@ begin
   end if;
   if length(nm) < 2 then return jsonb_build_object('error', 'Please enter your full name.'); end if;
   if length(nm) > 60 then return jsonb_build_object('error', 'That name is too long.'); end if;
-  if p.waiver_accepted_at is null and not coalesce(p_accept_waiver, false) then
-    return jsonb_build_object('error', 'Please accept the waiver to play.');
+  if waiver_problem(p, p_accept_waiver, p_waiver_version) is not null then
+    return jsonb_build_object('error', waiver_problem(p, p_accept_waiver, p_waiver_version));
   end if;
   if ph is null then return jsonb_build_object('field', 'phone', 'error', 'Please check your mobile number.'); end if;
   if ph <> i.phone then
@@ -705,9 +724,10 @@ begin
   if number_taken(ph, p.id) then
     return jsonb_build_object('field', 'phone', 'error', 'A member already has this number. If that''s you, sign out and sign in with the email you joined with.');
   end if;
-  update invites set used_by = null where used_by = p.id;                  -- an earlier invitation to another number
+  delete from invites where used_by = p.id and id <> i.id;                 -- an earlier invitation to another number
   update invites set used_at = now(), used_by = p.id where id = i.id;
-  update profiles set phone = i.phone, full_name = nm, waiver_accepted_at = coalesce(waiver_accepted_at, now()) where id = p.id;
+  update profiles set phone = i.phone, full_name = nm where id = p.id;
+  perform record_waiver(p.id);
   foreach cat in array i.category_ids loop
     insert into memberships (user_id, category_id, status, requested_at, decided_at, decided_by)
     values (p.id, cat, 'pending', now(), null, null)
@@ -722,15 +742,61 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- The waiver people accept. To change the wording, change the text AND raise the version: everyone is then asked
+-- to accept it the next time they open the app. What they accepted before stays in waiver_acceptances.
+create or replace function public.current_waiver() returns jsonb
+language sql immutable as $$
+  select jsonb_build_object('version', 2, 'text',
+    'I am 18 or older. I understand that playing soccer involves a risk of injury, including collisions, falls and ' ||
+    'serious injury. I am choosing to play voluntarily, I accept these risks, and I am responsible for my own health ' ||
+    'and safety. To the extent the law allows, I give up the right to make a claim against Midwest FC, its organizers, ' ||
+    'the other players or the place where we play for injuries connected with any Midwest FC game, including warm-up, ' ||
+    'even if they are caused by negligence (carelessness).') $$;
+
+-- People who accepted before versions were recorded all saw this wording.
+insert into public.waiver_acceptances (user_id, full_name, email, version, waiver_text, accepted_at)
+select id, coalesce(full_name, ''), email, 1,
+       'I understand that playing soccer involves a risk of injury. I am choosing to play voluntarily, ' ||
+       'I am responsible for my own health and safety, and I agree not to hold the organizer or other players ' ||
+       'responsible for injuries that happen during the game, to the extent the law allows.', waiver_accepted_at
+  from public.profiles where waiver_accepted_at is not null and waiver_version is null;
+update public.profiles set waiver_version = 1 where waiver_accepted_at is not null and waiver_version is null;
+
+create or replace function public.waiver_ok(p public.profiles) returns boolean
+language sql stable set search_path = public as $$
+  select p.waiver_version is not distinct from (current_waiver()->>'version')::int $$;
+
+-- What is wrong with accepting the waiver now, or null. It only counts if they were shown the wording we are about to record.
+create or replace function public.waiver_problem(p public.profiles, p_accept boolean, p_version int) returns text
+language sql stable set search_path = public as $$
+  select case when waiver_ok(p) then null
+              when not coalesce(p_accept, false) then 'Please accept the waiver to play.'
+              when p_version is distinct from (current_waiver()->>'version')::int
+              then 'The waiver has changed. Please refresh the page and read it again.' end $$;
+
+-- Keeps the proof. A double tap records it once.
+create or replace function public.record_waiver(p_user uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare p profiles; w jsonb := current_waiver();
+begin
+  update profiles set waiver_accepted_at = now(), waiver_version = (w->>'version')::int
+   where id = p_user and waiver_version is distinct from (w->>'version')::int returning * into p;
+  if found then
+    insert into waiver_acceptances (user_id, full_name, email, version, waiver_text)
+    values (p.id, p.full_name, p.email, p.waiver_version, w->>'text');
+  end if;
+end $$;
+
+drop function if exists public.save_profile(text, text, boolean, text[]);   -- replaced by the one below
 create or replace function public.save_profile(p_full_name text, p_phone text, p_accept_waiver boolean,
-                                               p_request text[] default null)
+                                               p_request text[] default null, p_waiver_version int default null)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare p profiles := me(); cat text; ph text; nm text := clean_name(p_full_name);
 begin
   if length(nm) < 2 then raise exception 'Please enter your full name.'; end if;
   if length(nm) > 60 then raise exception 'That name is too long.'; end if;
-  if p.waiver_accepted_at is null and not coalesce(p_accept_waiver, false) then
-    raise exception 'Please accept the waiver to play.';
+  if waiver_problem(p, p_accept_waiver, p_waiver_version) is not null then
+    raise exception '%', waiver_problem(p, p_accept_waiver, p_waiver_version);
   end if;
   if not in_club(p.id) then raise exception 'Midwest FC is invite-only. Please ask the organizer for an invitation.'; end if;
   -- Someone who joined by invitation keeps the invited number; an organizer can change it.
@@ -746,9 +812,9 @@ begin
   end if;
   update profiles
      set full_name = nm,
-         phone = ph,
-         waiver_accepted_at = coalesce(waiver_accepted_at, case when p_accept_waiver then now() end)
+         phone = ph
    where id = p.id;
+  perform record_waiver(p.id);
   foreach cat in array coalesce(p_request, '{}'::text[]) loop
     perform request_membership(cat);
   end loop;
@@ -843,11 +909,12 @@ begin
     'server_now', now(),
     'club', (select club_name from settings where id = 1),
     'me', jsonb_build_object('id', p.id, 'email', p.email, 'full_name', p.full_name, 'phone', p.phone,
-                             'waiver', p.waiver_accepted_at is not null, 'is_admin', p.is_admin, 'blocked', p.blocked,
+                             'waiver', waiver_ok(p), 'is_admin', p.is_admin, 'blocked', p.blocked,
                              'badges', badges_of(p.id), 'in_club', in_club(p.id),
                              'has_invite', exists (select 1 from auth.users u join invites i on i.token = u.raw_user_meta_data->>'invite'
                                                     where u.id = p.id and invite_state(i) = 'ok'),
                              'phone_locked', exists (select 1 from invites where used_by = p.id)),
+    'waiver', case when not waiver_ok(p) then current_waiver() end,
     'memberships', coalesce((select jsonb_agg(jsonb_build_object('category_id', c2.id, 'category', c2.name, 'badge', c2.badge,
                                                                  'status', m.status) order by c2.sort)
                                from categories c2 left join memberships m on m.category_id = c2.id and m.user_id = p.id
@@ -916,7 +983,7 @@ begin
   if not found then return jsonb_build_object('error', 'That game doesn''t exist anymore.'); end if;
   select * into s from settings where id = 1;
   select * into p from profiles where id = p_user;
-  if p.id is null or coalesce(trim(p.full_name), '') = '' or p.waiver_accepted_at is null then
+  if p.id is null or coalesce(trim(p.full_name), '') = '' or not waiver_ok(p) then
     return jsonb_build_object('error', 'Please finish your profile first.');
   end if;
   if p.blocked then
@@ -1515,6 +1582,16 @@ begin
     err := concat_ws('; ', err, 'Man of the Match: ' || sqlerrm);
     out := out || jsonb_build_array(jsonb_build_object('motm_error', sqlerrm));
   end;
+  begin
+    err := nullif(concat_ws('; ', err, 'Deleting a person: ' || finish_deletions()), '');
+  exception when others then
+    err := concat_ws('; ', err, 'Deleting a person: ' || sqlerrm);
+  end;
+  begin
+    perform tidy();
+  exception when others then
+    err := concat_ws('; ', err, 'Clean-up: ' || sqlerrm);
+  end;
   update settings set last_tick_at = now(), last_tick_error = left(err, 500) where id = 1;
   return out;
 end $$;
@@ -1668,7 +1745,8 @@ begin
   select coalesce(full_name, email) into who from profiles where id = e.user_id;
   perform notify_admins('admin_alert', 'A refund came back',
     'The bank couldn''t accept the ' || fmt_money(e.amount_cents) || ' refund for ' || coalesce(who, 'a former player') ||
-    coalesce(' (' || nullif(replace(p_reason, '_', ' '), '') || ')', '') || '. The money is back in your Stripe balance, so please pay them another way.');
+    coalesce(' (' || nullif(replace(p_reason, '_', ' '), '') || ')', '') || '. The money is back in your Stripe balance, so please pay them another way.' ||
+    case when who is null then ' Their account was deleted. To see who it was, search for ' || coalesce(p_pi, p_refund) || ' in Stripe.' else '' end);
   if e.user_id is not null then
     perform notify(e.user_id, 'refund_failed', 'Your refund didn''t go through',
       'Your bank couldn''t accept the ' || fmt_money(e.amount_cents) || ' refund. The organizer has been told and will pay you back another way.');
@@ -1701,6 +1779,40 @@ begin
 end $$;
 drop trigger if exists protect_unsettled on public.profiles;
 create trigger protect_unsettled before delete on public.profiles for each row execute function public.protect_unsettled();
+
+-- Can this person be deleted now? All their money is finished with (unsettled_reason)…
+create or replace function public.person_settled(p_user uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select unsettled_reason(p_user) is null
+     -- …and they have been told about it.
+     and not exists (select 1 from outbox where user_id = p_user and status in ('pending','sending')
+                      and kind in ('removed','refund_issued','refund_failed','late_payment','game_cancelled')) $$;
+
+-- Deletes people whose deletion was asked for, as soon as their payments are settled. Deleting the sign-in account removes
+-- the profile and everything tied to it. Payment records stay without a name, and the accepted waiver is kept as proof.
+-- Returns what went wrong, if anything.
+create or replace function public.finish_deletions() returns text
+language plpgsql security definer set search_path = public as $$
+declare p profiles; err text;
+begin
+  for p in select * from profiles where delete_requested_at is not null and not is_admin for update skip locked loop
+    continue when not person_settled(p.id);
+    begin                                                   -- a problem with one person must not stop the others
+      update waiver_acceptances set deleted_at = now() where user_id = p.id;
+      delete from invites where used_by = p.id;
+      delete from auth.users where id = p.id;
+    exception when others then err := concat_ws('; ', err, sqlerrm);
+    end;
+  end loop;
+  return err;
+end $$;
+
+-- Details nobody needs any more. These periods are promised on the privacy page (public/privacy.html).
+create or replace function public.tidy() returns void
+language sql security definer set search_path = public as $$
+  delete from outbox where status in ('sent','failed') and created_at < now() - interval '90 days';
+  delete from invites where used_by is null and coalesce(used_at, expires_at) < now() - interval '30 days';
+  delete from waiver_acceptances where deleted_at < now() - interval '3 years' $$;
 
 -- Notifications for the server to send (email + push).
 create or replace function public.take_outbox(p_limit int default 25) returns jsonb
@@ -1946,7 +2058,7 @@ begin
                            from invites i where i.used_at is null), '[]'::jsonb),
     'people', coalesce((select jsonb_agg(jsonb_build_object(
         'id', p.id, 'name', p.full_name, 'email', p.email, 'phone', p.phone, 'blocked', p.blocked,
-        'is_admin', p.is_admin, 'created_at', p.created_at,
+        'is_admin', p.is_admin, 'created_at', p.created_at, 'deleting', p.delete_requested_at is not null,
         'invited', (select jsonb_build_object('name', i.name, 'phone', i.phone) from invites i where i.used_by = p.id),
         'memberships', coalesce((select jsonb_object_agg(m.category_id, jsonb_build_object('status', m.status, 'requested_at', m.requested_at))
                                    from memberships m where m.user_id = p.id), '{}'::jsonb),
@@ -2006,7 +2118,8 @@ begin
   end if;
   perform notify(r.user_id, 'removed', 'You were removed from the game',
     'The organizer removed you from ' || cat_name(g.category_id) || ' on ' || fmt_day(g.kickoff_at) || '.' ||
-    case when p_refund and r.pay_state in ('authorized','captured') then ' Your payment is being returned.' else '' end);
+    case when p_refund and r.pay_state in ('authorized','captured') then ' Your payment is being returned.'
+         when r.pay_state in ('authorized','captured') then ' Your payment was not refunded. Questions? Reply to this email.' else '' end);
   perform promote(g.id);
   return jsonb_build_object('ok', true);
 end $$;
@@ -2255,17 +2368,49 @@ begin
   if p_blocked and exists (select 1 from profiles where id = p_user and is_admin) then
     raise exception 'Remove them as organizer first.';
   end if;
-  update profiles set blocked = p_blocked where id = p_user;
+  update profiles set blocked = p_blocked,
+         delete_requested_at = case when p_blocked then delete_requested_at end   -- unblocking also calls off a deletion
+   where id = p_user;
   if p_blocked then perform release_unpaid(p_user); end if;
   return jsonb_build_object('ok', true);
 end $$;
 
 -- Make someone an organizer (or remove them). Organizers see the Organizer dashboard.
+-- Delete a person for good. If a payment is still being settled they are blocked at once, and the every-minute job
+-- finishes the deletion when it is done.
+create or replace function public.admin_delete_person(p_user uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare a profiles := require_admin(); p profiles; g games; err text;
+begin
+  select * into p from profiles where id = p_user;
+  if not found then raise exception 'Player not found.'; end if;
+  if p.id = a.id then raise exception 'You can''t delete yourself.'; end if;
+  if p.is_admin or is_organizer_email(p.email) then raise exception 'Remove them as organizer first.'; end if;
+  select x.* into g from games x join registrations r on r.game_id = x.id
+   where r.user_id = p.id and r.status = 'confirmed' and x.cancelled_at is null and x.ends_at > now() order by x.kickoff_at limit 1;
+  if found then
+    raise exception '% has a spot in % on %. Remove them from that game first, so you can choose whether to refund them.',
+      coalesce(p.full_name, p.email), cat_name(g.category_id), fmt_day(g.kickoff_at);
+  end if;
+  update profiles set blocked = true, delete_requested_at = coalesce(delete_requested_at, now()) where id = p.id;
+  perform release_unpaid(p.id);
+  -- They may have paid while we were waiting for the games to be free.
+  if exists (select 1 from registrations r join games x on x.id = r.game_id
+              where r.user_id = p.id and r.status = 'confirmed' and x.cancelled_at is null and x.ends_at > now()) then
+    raise exception 'They just paid for a spot. Remove them from that game first, so you can choose whether to refund them.';
+  end if;
+  err := finish_deletions();
+  return jsonb_build_object('done', not exists (select 1 from profiles where id = p.id), 'problem', err is not null);
+end $$;
+
 create or replace function public.admin_set_organizer(p_user uuid, p_on boolean) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare a profiles := require_admin();
 begin
   if p_user = a.id and not p_on then raise exception 'You can''t remove yourself as organizer.'; end if;
+  if p_on and exists (select 1 from profiles where id = p_user and delete_requested_at is not null) then
+    raise exception 'They''re being deleted. Choose "Keep them after all" first.';
+  end if;
   update profiles set is_admin = p_on where id = p_user;
   return jsonb_build_object('ok', true);
 end $$;
@@ -2350,7 +2495,7 @@ end $$;
 -- …except what signed-in players and the organizer use from the website.
 grant execute on function public.get_home()                                   to authenticated;
 grant execute on function public.my_history()                                 to authenticated;
-grant execute on function public.save_profile(text, text, boolean, text[])    to authenticated;
+grant execute on function public.save_profile(text, text, boolean, text[], int) to authenticated;
 grant execute on function public.request_membership(text)                     to authenticated;
 grant execute on function public.drop_out(bigint)                             to authenticated;
 grant execute on function public.save_push(text, text, text)                  to authenticated;
@@ -2365,7 +2510,7 @@ grant execute on function public.admin_invite(text, text, text[])             to
 grant execute on function public.admin_set_phone(uuid, text)                  to authenticated;
 grant execute on function public.admin_invite_sent(bigint)                    to authenticated;
 grant execute on function public.admin_invite_cancel(bigint)                  to authenticated;
-grant execute on function public.redeem_invite(text, text, boolean, text)     to authenticated;
+grant execute on function public.redeem_invite(text, text, boolean, text, int) to authenticated;
 grant execute on function public.invite_status(text)                          to anon, authenticated;
 grant execute on function public.admin_set_membership(uuid, text, text)       to authenticated;
 grant execute on function public.admin_remove(bigint, boolean)                to authenticated;
@@ -2381,6 +2526,7 @@ grant execute on function public.admin_update_category(text, jsonb)           to
 grant execute on function public.admin_settings()                             to authenticated;
 grant execute on function public.admin_message(bigint, text, text)            to authenticated;
 grant execute on function public.admin_block(uuid, boolean)                   to authenticated;
+grant execute on function public.admin_delete_person(uuid)                    to authenticated;
 grant execute on function public.admin_set_organizer(uuid, boolean)           to authenticated;
 grant execute on function public.admin_games()                                to authenticated;
 grant execute on function public.admin_payments()                             to authenticated;

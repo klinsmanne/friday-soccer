@@ -1,11 +1,12 @@
 // Uses the app in a real browser, on a phone-sized screen. Run with: bash tests/browser.sh
 // Set SHOTS=<folder> to also save a picture of each screen.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
+const sql = (q) => execFileSync('psql', ['-h', process.env.PGHOST || '/tmp/pg', '-U', 'postgres', '-X', '-q', '-d', DB, '-c', q]);
 const { chromium } = createRequire(import.meta.url)('playwright');
 const [, , DB, PORT] = process.argv;
 const base = `http://localhost:${PORT}`;
@@ -315,6 +316,21 @@ try {
   await boss.goto('about:blank'); await boss.goto(`${base}/#access_token=${bossSession.access_token}&refresh_token=r&expires_in=3600`);
   await boss.waitForTimeout(150);
   assert.equal(await boss.locator('.game').count(), 0); await see(boss, 'Friday Games'); ok('a sign-in link starts clean, and older iPhones can use the app');
+
+  // Privacy page, a new waiver, and deleting someone
+  await player.click('a[href="/privacy"]'); await see(player, 'Payments and refunds'); await screen(player, 'privacy');
+  await player.click('text=Back'); await see(player, 'Send my code'); ok('the privacy and contact page opens without signing in');
+  await sql(`update profiles set waiver_version = 1 where email = 'player@example.com'`);
+  await player.fill('#email', 'player@example.com'); await player.click('text=Send my code'); await player.fill('#code', '123456'); await player.click('button:has-text("Sign in")');
+  await see(player, 'Our waiver has changed'); await see(player, 'I am 18 or older'); await screen(player, 'new-waiver');
+  await player.check('#w'); await player.click('button:has-text("Continue")'); await see(player, 'Friday Games'); ok('a member accepts a new waiver and carries on');
+  await goto(boss, '#/admin/members');
+  await boss.locator('.person', { hasText: 'player@example.com' }).locator('text=Manage').click();
+  await boss.click('text=Delete for good'); await see(boss, 'kept for 3 years'); await screen(boss, 'delete');
+  await boss.click('.modal button:has-text("Delete for good")');
+  await see(boss, 'locked out now'); await see(boss, 'Being deleted'); ok('someone who was just refunded is locked out until it is settled');
+  sql(`update registrations set pay_state = 'refunded'; update stripe_tasks set status = 'done'; update outbox set status = 'sent'; select finish_deletions()`);
+  await player.reload(); await see(player, 'Send my code'); ok('a phone signed in to a deleted account goes back to the sign-in screen');
   assert.deepEqual(problems, []); ok('no errors in the browser on any screen, and every screen fits a phone');
   console.log(`\n${passed} browser checks passed`);
 } catch (e) {

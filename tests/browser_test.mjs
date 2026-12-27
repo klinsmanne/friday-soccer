@@ -113,8 +113,54 @@ try {
   await player.fill('#n', 'Sam Player'); await player.click('button:has-text("Save")'); await see(player, 'Coming soon');
   await boss.reload(); await see(boss, 'Sam Player'); assert.equal(await boss.locator('.person', { hasText: 'splayer' }).count(), 0); ok('a member with an old saved screen can still save their profile');
 
-  // Scheduling
-  await goto(boss, '#/admin/games');
+  // Scheduling: the offer to add the next games, starting from nothing
+  const datesOf = async (day) => JSON.parse(execFileSync('psql', ['-h', process.env.PGHOST || '/tmp/pg', '-U', 'postgres', '-X', '-q', '-t', '-A', '-d', DB, '-c',
+    `select coalesce(json_agg(to_char(kickoff_at at time zone tz(), 'YYYY-MM-DD HH24:MI') order by kickoff_at), '[]') from games where category_id = '${day}'`]).toString());
+  const addWeek = (at, extra = '') => sql(`insert into games (category_id, kickoff_at, ends_at, location, price_cents, max_players, opens_at, closes_at, drop_deadline_at)
+    select '${extra || 'friday'}', '${at}', '${at}'::timestamptz + interval '90 minutes', 'x', 805, 18, '2026-10-12', '${at}', '${at}'`);
+  const opened = () => boss.waitForTimeout(600);       // taps in the first half second are ignored, see below
+  await goto(boss, '#/'); await boss.reload(); await see(boss, 'No Friday games are coming up'); await screen(boss, 'home-no-games');
+  assert.equal(await player.locator('text=games are coming up').count(), 0);
+  await boss.click('text=No Friday games are coming up');
+  await boss.locator('[data-next=friday]').waitFor(); assert.equal(await boss.locator('[data-next=wednesday]').count(), 0); ok('a group that hasn’t started playing gets no offer');
+  await boss.locator('[data-next=friday]').dblclick(); await see(boss, 'Fri, Oct 16'); await see(boss, 'Fri, Dec 4'); await opened();
+  await see(boss, '8 of 8 chosen'); ok('a double tap on the offer leaves every week checked');
+  await see(boss, '10:00 PM · Ackerman Soccer · $8.05 · 18 spots'); await see(boss, 'the Monday before each game'); assert.equal(await boss.locator('text=open right away').count(), 0); await screen(boss, 'add-next');
+  await boss.setViewportSize({ width: 320, height: 568 }); await screen(boss, 'add-next-small'); await boss.setViewportSize({ width: 390, height: 844 });
+  await boss.click('.modal button:has-text("Cancel")'); assert.deepEqual(await datesOf('friday'), []); ok('the organizer is offered the next games, and nothing is added without a yes');
+  await setNow('2026-10-12T19:05:00Z', boss); await boss.click('text=Add 8 Fridays'); await see(boss, 'For Fri, Oct 16 they open right away'); await opened(); await boss.keyboard.press('Escape');
+  await setNow('2026-10-11T19:00:00Z', boss); ok('once Monday’s opening time has passed, the offer says the first game opens right away');
+  await boss.route('**/rpc/admin_add_games', (r) => r.fulfill({ status: 401, json: { message: 'JWT expired' } }));
+  const signedIn = await boss.evaluate(() => localStorage.fs_session);
+  await boss.click('text=Add 8 Fridays'); await opened(); await boss.click('.modal button:has-text("Add 8 games")'); await see(boss, 'Send my code'); await boss.waitForTimeout(300);
+  assert.equal(await boss.locator('dialog').count(), 0); ok('if the sign-in ran out, the sign-in screen isn’t covered');
+  const faked = problems.findIndex((x) => /status of 401 .*admin_add_games/.test(x)); assert.ok(faked >= 0); problems.splice(faked, 1);   // the refusal faked just above
+  await boss.unroute('**/rpc/admin_add_games'); await boss.evaluate((x) => { localStorage.fs_session = x; }, signedIn); await boss.reload(); await see(boss, 'Friday Games'); await goto(boss, '#/admin/games');
+  await boss.click('text=Add 8 Fridays'); await opened();
+  for (const x of await boss.locator('.weeks input').all()) await x.uncheck();
+  assert.ok(await boss.locator('.modal button:has-text("Choose at least one date")').isDisabled());
+  for (const x of ['Oct 16', 'Oct 23', 'Nov 6']) await boss.check(`text=Fri, ${x}`);
+  // The signal drops after the first of the two requests: the same choices come back, and trying again adds only what is missing
+  let calls = 0; await boss.route('**/rpc/admin_add_games', (r) => (++calls === 2 ? r.abort('internetdisconnected') : r.continue()));
+  await boss.click('.modal button:has-text("Add 3 games")'); await see(boss, 'Some games may be missing'); await see(boss, '3 of 8 chosen'); await screen(boss, 'add-next-retry');
+  assert.equal((await datesOf('friday')).length, 2); await opened();
+  await boss.locator('.modal button:has-text("Add 3 games")').dblclick(); await see(boss, '3 games are on the schedule'); await boss.unroute('**/rpc/admin_add_games');
+  assert.deepEqual(await datesOf('friday'), ['2026-10-16 22:00', '2026-10-23 22:00', '2026-11-06 22:00']); ok('only the chosen weeks are added, at 10 PM on both sides of the clock change, even if the signal drops halfway');
+  await boss.locator('[data-next=friday]').waitFor({ state: 'detached' });
+  await goto(boss, '#/'); await boss.locator('text=Add games').waitFor({ state: 'detached' }); await see(boss, 'Upcoming'); ok('with enough games left there is no reminder');
+  sql(`insert into games (category_id, kickoff_at, ends_at, location, price_cents, max_players, opens_at, closes_at, drop_deadline_at, is_test)
+       select 'friday', '2026-10-09T22:00-05', '2027-12-01', 'x', 0, 18, '2026-10-01', '2027-12-01', '2027-12-01', true;
+       update games set cancelled_at = '2026-10-11' where kickoff_at::date = '2026-11-07'`);
+  addWeek('2027-03-20T18:00-05');                      // a one-off Saturday game, months away
+  await boss.reload(); await see(boss, 'Only 2 Friday games left'); await goto(boss, '#/admin/games'); await see(boss, 'Only 2 games left'); await screen(boss, 'games-low');
+  await boss.click('text=Add 8 more Fridays'); await see(boss, 'Fri, Nov 13'); await see(boss, 'Fri, Jan 1');
+  assert.equal(await boss.locator('.weeks >> text=/Oct|Nov 6/').count(), 0); await boss.keyboard.press('Escape');
+  ok('test, cancelled and one-off games don’t count, and weeks left out before aren’t offered again');
+  sql('delete from games'); for (const d of ['14', '21', '28']) addWeek(`2026-10-${d}T20:00-05`, 'wednesday');
+  await goto(boss, '#/'); await boss.reload(); await see(boss, 'No Friday games are coming up'); ok('the reminder stays when Fridays run out while Wednesdays go on');
+  sql('delete from games');
+
+  await goto(boss, '#/'); await goto(boss, '#/admin/games');
   await boss.click('#add-weekly');
   await boss.fill('input[name=first]', '2026-10-16'); await boss.fill('input[name=last]', '2026-10-30');
   await screen(boss, 'add-games');

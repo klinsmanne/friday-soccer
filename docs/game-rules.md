@@ -50,6 +50,9 @@ All times are US Central. Only the owner changes a rule; when one changes, updat
 - "Add a player" and "Add myself" save a spot. The player is emailed and pays in the app within the normal offer time,
   counted from when sign-ups open. An unpaid spot goes to the waitlist and the organizer is told.
 - When an organizer changes a game's place or time, everyone on the list is told.
+- When fewer than 3 weekly games are left in a group, organizers see an offer to add the next 8 weeks and can leave weeks out.
+  Nothing is added until an organizer confirms the dates. Once a group
+  has no games left, only Friday, or a group that has had a Man of the Match, still gets the offer.
 
 ## Ideas for the app
 - Approved members can send an idea of up to 500 characters, five a day. Organizers see it with the sender's name and can delete it.

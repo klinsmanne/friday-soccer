@@ -671,6 +671,10 @@ function renderHome() {
   const adminNote = h.me.is_admin && h.pending_requests ? `<a class="notice info row" href="#/admin/members" style="display:flex;text-decoration:none;color:inherit">
       <span><b>${h.pending_requests} membership request${h.pending_requests > 1 ? 's' : ''}</b> waiting for you</span><span class="tag warn">Review</span></a>` : '';
 
+  const low = h.me.is_admin ? lowGames(h.sections) : '';
+  const lowNote = low ? `<a class="notice info row" href="#/admin/games" style="display:flex;text-decoration:none;color:inherit">
+      <span><b>${esc(low)}</b></span><span class="tag warn">Add games</span></a>` : '';
+
   // Someone on the waitlist has 30 minutes to 2 hours to answer an offer, so that is when notifications matter most.
   const waiting = h.sections.some((s) => viewsOf(s).some((v) => v.my && v.my.status === 'waitlisted'));
   // A long voting list must not push down a spot that is waiting to be taken or paid for.
@@ -678,7 +682,7 @@ function renderHome() {
     || (v.game.phase === 'open' && !(v.my && ['confirmed', 'waitlisted'].includes(v.my.status)))));
   const ballots = (h.motm_ballots || []).map(ballotHtml).join('');
   const html = `${topBar(`<div class="me-line"><span>${esc(h.me.full_name)}</span>${trophyHtml(h.me.badges)}</div>`)}
-    ${banner}${adminNote}
+    ${banner}${adminNote}${lowNote}
     ${pendingOther.length ? `<div class="notice info small">Waiting for approval: ${pendingOther.map((m) => esc(m.category)).join(', ')}</div>` : ''}
     ${needsTap ? '' : ballots}
     ${waiting ? pushCard() : ''}
@@ -990,6 +994,83 @@ async function renderAdmin(tab, id) {
   }
 }
 
+// Adding the next games before the schedule runs out. The dates only become games when the organizer confirms them.
+const FEW_GAMES = 3, NEXT_GAMES = 8;
+// The weekday a group plays on, from its id ('friday' is 5). -1 for a group that isn't named after a day: it gets no offer.
+const weekdayOf = (id) => DAYS.findIndex((x) => x.toLowerCase() === id);
+const dateOf = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(t));   // 2027-01-08, in Central Time
+const addDays = (date, n) => new Date(Date.parse(date) + n * 864e5).toISOString().slice(0, 10);
+
+const onDay = (id, iso) => new Date(dateOf(iso)).getUTCDay() === weekdayOf(id);   // a one-off game on another day isn't one of the weekly ones
+
+// Which groups are running out, and how many weekly games each has left. A group with none left counts if it is the Friday game or
+// has a Man of the Match, so one that hasn't started playing doesn't nag.
+const runningOut = (id, left) => weekdayOf(id) >= 0 && left < FEW_GAMES
+  && (left > 0 || id === 'friday' || S.home.sections.some((s) => s.category_id === id && s.last_motm));
+const gamesLeft = (id, games) => games.filter((g) => !g.is_test && !['done', 'cancelled'].includes(g.phase) && onDay(id, g.kickoff_at)).length;
+
+function lowGames(sections) {
+  for (const s of sections) {
+    const id = s.category_id, day = DAYS[weekdayOf(id)];
+    const left = gamesLeft(id, viewsOf(s).map((v) => v.game)) + s.upcoming.filter((u) => !u.cancelled && onDay(id, u.kickoff_at)).length;
+    if (runningOut(id, left)) return left ? `Only ${left} ${day} game${left === 1 ? '' : 's'} left` : `No ${day} games are coming up`;
+  }
+  return '';
+}
+
+// The next dates to offer. They follow the last weekly game on the schedule, so a week left out or cancelled before it isn't offered again.
+function nextDates(id, games) {
+  const today = dateOf(Date.now());
+  const last = games.filter((g) => !g.is_test && onDay(id, g.kickoff_at)).map((g) => dateOf(g.kickoff_at)).reduce((a, b) => (b > a ? b : a), today);
+  const first = addDays(last, 1);
+  const wait = (weekdayOf(id) - new Date(first).getUTCDay() + 7) % 7;
+  return Array.from({ length: NEXT_GAMES }, (_, i) => addDays(first, wait + i * 7));
+}
+
+// Asks which of the next dates to add, then adds them. Resolves with true when the list of games may have changed.
+async function addNextGames(c, title, dates) {
+  const label = (n) => (n ? `Add ${n} game${n === 1 ? '' : 's'}` : 'Choose at least one date');
+  const kickoff = timeOf(`2000-01-01T${c.kickoff_time}-06:00`);
+  // Midweek, the first game's sign-ups should have opened already, so they open as soon as it is added.
+  const opens = addDays(dates[0], -((new Date(dates[0]).getUTCDay() - c.opens_dow + 7) % 7));
+  const now = `${dateOf(Date.now())} ${new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).format(new Date())}`;
+  const early = `${opens} ${c.opens_time.slice(0, 5)}` <= now ? ` <b>For ${esc(dayOf(`${dates[0]}T18:00:00Z`))} they open right away, and players are told.</b>` : '';
+  let chosen = dates, problem = '';
+  for (;;) {
+    const picked = await modal({ title: `${title}?`,
+      text: `${problem ? `<b>${esc(problem)}</b><br>` : ''}${esc(kickoff)} · ${esc(c.location)} · ${money(c.price_cents)} · ${c.max_players} spots<br>
+        Uncheck any week you're not playing. Sign-ups open by themselves the ${DAYS[c.opens_dow]} before each game.${early}`,
+      html: `<form><div class="weeks">${dates.map((d) => `<label class="check"><input type="checkbox" name="${d}" ${chosen.includes(d) ? 'checked' : ''}> ${esc(dayOf(`${d}T18:00:00Z`))}</label>`).join('')}</div>
+        <p class="muted small" role="status">${chosen.length} of ${dates.length} chosen</p></form>`,
+      buttons: [{ label: label(chosen.length), value: true }, { label: 'Cancel', cls: 'secondary', value: false }],
+      setup: (dialog) => {
+        const btn = dialog.querySelector('[data-i="0"]'), opened = performance.now();
+        // The second half of a double tap on the button that opened this would land on a date and uncheck it.
+        dialog.addEventListener('click', (e) => { if (performance.now() - opened < 500) { e.preventDefault(); e.stopPropagation(); } }, true);
+        dialog.querySelector('form').onchange = (e) => {
+          const n = e.currentTarget.querySelectorAll(':checked').length;
+          btn.textContent = label(n); btn.disabled = !n;
+          dialog.querySelector('[role=status]').textContent = `${n} of ${dates.length} chosen`;
+        };
+      } });
+    if (!picked) return !!problem;
+    chosen = dates.filter((d) => d in picked);
+    // One request for each unbroken run of weeks.
+    const runs = [];
+    for (const d of chosen) { const run = runs[runs.length - 1]; if (run && addDays(run[1], 7) === d) run[1] = d; else runs.push([d, d]); }
+    S.homeAt = 0;
+    try {
+      for (const [first, last] of runs) await rpc('admin_add_games', { p_category: c.id, p_first: first, p_last: last, p_time: null });
+      toast(chosen.length === 1 ? '1 game is on the schedule ✓' : `${chosen.length} games are on the schedule ✓`);
+      return true;
+    } catch (e) {
+      if (!S.session) throw e;       // signed out: the sign-in screen is showing
+      // Some may be in already. Adding a game that is there does nothing, so ask again with the same choices.
+      problem = `${e.message} Some games may be missing. It's safe to add them again.`;
+    }
+  }
+}
+
 async function adminGames(shell) {
   const here = location.hash;
   const d = await rpc('admin_schedule');
@@ -999,15 +1080,18 @@ async function adminGames(shell) {
     <div class="btn-row" style="margin-bottom:14px"><button class="btn dark" id="add-weekly">Add weekly games</button><button class="btn secondary" id="add-one">Add one game</button></div>
     ${cats.map((c) => {
       const list = d.games.filter((g) => g.category_id === c.id);
-      return `<h2 class="section-title">${esc(c.name)} ${badgeHtml([c.badge])}</h2><section class="card">
+      const left = gamesLeft(c.id, list), offer = c.active && runningOut(c.id, left);
+      return `<h2 class="section-title" tabindex="-1" data-group="${esc(c.id)}">${esc(c.name)} ${badgeHtml([c.badge])}</h2><section class="card">
+        ${offer ? `<p style="margin-top:0"><b>${left ? `Only ${left} game${left === 1 ? '' : 's'} left.` : `No ${DAYS[weekdayOf(c.id)]} games are coming up.`}</b></p>
+          <button class="btn" data-next="${esc(c.id)}">Add ${NEXT_GAMES} ${left ? 'more ' : ''}${DAYS[weekdayOf(c.id)]}s</button>` : ''}
         ${list.length ? list.map((g) => `<a class="row-item linkrow" href="#/admin/game/${g.id}">
           <div class="who"><b>${esc(dayOf(g.kickoff_at))} · ${esc(timeOf(g.kickoff_at))}</b><span>${esc(phaseText(g))}</span></div>
           <span class="tag ${g.phase === 'open' ? '' : 'grey'}">${g.spots_taken}/${g.max_players}</span><span class="chev">›</span></a>`).join('')
-          : '<p class="muted">No games scheduled. Use "Add weekly games".</p>'}
+          : offer ? '' : '<p class="muted">No games scheduled. Use "Add weekly games".</p>'}
       </section>`;
     }).join('')}`);
   const catOptions = cats.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+  const today = dateOf(Date.now());
   const addForm = (weekly) => `<form class="stack-form">
       <label>Group<select name="cat">${catOptions}</select></label>
       <label>${weekly ? 'First game date' : 'Game date'}<input name="first" type="date" required min="${today}"></label>
@@ -1023,6 +1107,14 @@ async function adminGames(shell) {
       toast(`${r.added} game${r.added === 1 ? '' : 's'} added`); if (!movedOn(here)) adminGames(shell);
     } catch (e) { toast(e.message, 5000); }
   };
+  app.querySelectorAll('[data-next]').forEach((b) => {
+    const c = cats.find((x) => x.id === b.dataset.next);
+    b.onclick = () => once(b, async () => {
+      if (!await addNextGames(c, b.textContent, nextDates(c.id, d.games.filter((g) => g.category_id === c.id))) || movedOn(here)) return;
+      await adminGames(shell);
+      app.querySelector(`[data-group="${c.id}"]`)?.focus({ preventScroll: true });
+    });
+  });
   document.getElementById('add-weekly').onclick = () => add(true);
   document.getElementById('add-one').onclick = () => add(false);
 }

@@ -34,15 +34,16 @@ and download payment history.
   table is locked with row-level security, so the site can only call those functions.
 - **Payments:** card holds before the drop deadline, captured at the deadline; refunds and releases happen automatically.
 - **Sign-in:** passwordless email codes (Supabase Auth).
+- **Rules:** the confirmed game rules are in [`docs/game-rules.md`](docs/game-rules.md).
 - **Cost:** about $0 a month on free tiers. Players cover Stripe's fee in the $8.05 price.
 
 ## Tests
 
-- `bash tests/run.sh`: 101 rule checks (sign-ups, holds, waitlist offers, deadlines, refunds, memberships,
-  Man of the Match, permissions) plus a race test where 40 simultaneous sign-ups get exactly 18 spots.
-  Needs a local Postgres 16.
-- `node --import ./tests/cf-stub.mjs tests/server_test.mjs`: 15 server checks (checkout, webhook signatures, email).
-- `node tests/devserver.mjs <database>`: local preview with fake sign-in (code 123456) and fake payments.
+- `bash scripts/check.sh` runs everything. It starts its own throwaway Postgres 16.
+- Rule checks (`tests/run.sh`): sign-ups, holds, waitlist offers, deadlines, refunds, memberships, Man of the Match and
+  permissions, plus a race test where 40 simultaneous sign-ups get exactly 18 spots.
+- Server checks (`tests/server_test.mjs`): checkout, webhook signatures, email.
+- `bash scripts/preview.sh` starts a local copy with fake sign-in (code 123456) and fake payments.
 
 ## Running your own copy
 

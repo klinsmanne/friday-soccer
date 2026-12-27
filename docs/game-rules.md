@@ -1,0 +1,39 @@
+# Game rules
+
+These are the rules the owner confirmed. The tests check them, and reviews compare changes with them.
+All times are US Central. Only the owner changes a rule; when one changes, update this file in the same pull request.
+
+## Joining
+- Sign in with an emailed code, add a full name, accept the waiver and pick one or both groups (Friday, Wednesday).
+- An organizer approves each person for each group. Until then they see only a "request pending" screen.
+- Approval lets a member see and sign up for that group's games. Every priced game is still paid at sign-up.
+
+## A Friday game
+- 10:00 to 11:30 PM at Ackerman Soccer, 18 spots, $8.05.
+- Sign-ups open Monday 2:00 PM of game week and close 2 hours before kickoff (Friday 8:00 PM).
+- Tapping sign up holds a spot for 10 minutes while the player pays.
+- The card is held until the Thursday 8:00 PM drop deadline, then charged. Later sign-ups are charged at once.
+- A game priced $0 is free: sign-ups and organizer adds are confirmed at once with no payment.
+
+## Dropping out
+- Before Thursday 8:00 PM: full refund.
+- After it: refunded only if someone fills the spot.
+- When an organizer cancels a game, everyone is refunded and told.
+
+## Waitlist
+- Joining is free. When a spot opens, the next person is offered it for 2 hours, or 30 minutes on game day.
+- The offer clock pauses from 10 PM to 9 AM. An unpaid offer goes to the next person.
+
+## Organizers
+- Can approve, remove, refund, block, reorder and message players, and cancel games. Full names show on lists.
+- "Add a player" and "Add myself" save a spot. The player is emailed and pays in the app within the normal offer time,
+  counted from when sign-ups open. An unpaid spot goes to the waitlist and the organizer is told.
+
+## Man of the Match
+- After a game, everyone who played can vote for anyone else who played. Votes can change until Monday 10:00 AM.
+  A reminder goes out about 24 hours before voting closes.
+- The winner gets a trophy badge (with a count for repeat wins) and a saved spot in that group's next game.
+  They still pay for it, by Monday 4:00 PM. Ties share the win.
+- Everyone who played, and the organizers, are told who won. Organizers can see the full vote counts.
+- A test game's winner gets the badge but no saved spot in a real game.
+- Each group's settings can turn voting off or change when it closes.

@@ -226,6 +226,24 @@ create table if not exists public.motm_winners (
   primary key (game_id, user_id)
 );
 
+-- Invitations: one per mobile number. The organizer sends the personal link from their own phone, so only
+-- the person holding that number gets it. Each link lets one person ask to join; the organizer approves them once.
+create table if not exists public.invites (
+  id          bigint generated always as identity primary key,
+  phone       text not null unique,                       -- '+15551234567'
+  name        text,
+  category_ids text[] not null,                           -- the groups they join
+  token       text not null unique,
+  created_by  uuid references public.profiles (id) on delete set null,
+  created_at  timestamptz not null default now(),
+  sent_at     timestamptz,
+  expires_at  timestamptz not null,
+  accounts    int not null default 0,                     -- accounts started with this link
+  wrong_tries int not null default 0,                     -- wrong numbers entered with this link
+  used_at     timestamptz,
+  used_by     uuid references public.profiles (id) on delete set null
+);
+
 -- Lock every table down: the website never reads tables directly,
 -- only through the functions below.
 alter table public.settings            enable row level security;
@@ -241,6 +259,7 @@ alter table public.push_subscriptions  enable row level security;
 alter table public.app_secrets         enable row level security;
 alter table public.motm_votes          enable row level security;
 alter table public.motm_winners        enable row level security;
+alter table public.invites             enable row level security;
 revoke all on all tables in schema public from anon, authenticated;
 revoke all on all sequences in schema public from anon, authenticated;
 
@@ -498,9 +517,61 @@ language sql stable security definer set search_path = public as $$
   select lower(trim(coalesce(p_email, ''))) <> '' and lower(trim(coalesce(p_email, ''))) = any (
     select lower(trim(x)) from settings, unnest(string_to_array(admin_email, ',')) x where id = 1) $$;
 
+-- A phone number in one standard form ('+15551234567'), or null if it isn't one. Ten digits means a US number.
+-- Numbers copied from a contact card often carry invisible characters and unusual dashes; those are ignored.
+create or replace function public.norm_phone(p_phone text) returns text
+language sql immutable as $$
+  select case when p ~ '[^0-9+(). \-]' then null
+              when d ~ '^[2-9][0-9]{9}$' and p !~ '\+' then '+1' || d
+              when d ~ '^1[2-9][0-9]{9}$' then '+' || d
+              when p ~ '^\+' and d ~ '^[2-9][0-9]{7,14}$' then '+' || d end
+    from (select p, regexp_replace(p, '[^0-9]', '', 'g') as d
+            from (select regexp_replace(trim(regexp_replace(regexp_replace(coalesce(p_phone, ''), '[\u2010-\u2015\u2212]', '-', 'g'),
+                                             '[\u00a0\u2000-\u200f\u202a-\u202f\u2060-\u206f\ufeff\t]', ' ', 'g')),
+                                       '^\(?(\+[0-9 ]+)\)?\s*(\(0\))?', '\1') as p) x) y $$;
+
+-- A name on one line: line breaks, other control characters and direction marks become spaces.
+create or replace function public.clean_name(p_name text) returns text
+language sql immutable as $$
+  select trim(regexp_replace(coalesce(p_name, ''), '[\u0001-\u0020\u007f-\u00a0\u2028-\u202e\u2066-\u2069]+', ' ', 'g')) $$;
+
+-- Has this person been let in? Organizers have, and so has anyone in a group or waiting for one.
+create or replace function public.in_club(p_user uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from profiles where id = p_user and is_admin)
+      or exists (select 1 from memberships where user_id = p_user and status in ('pending','approved')) $$;
+
+-- Does someone else in the club, or a blocked person, already have this number?
+create or replace function public.number_taken(p_phone text, p_user uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from profiles x where x.id <> p_user and norm_phone(x.phone) = norm_phone(p_phone) and (x.blocked or in_club(x.id))) $$;
+
+-- 'ok', 'used', 'expired', 'locked' (too many wrong numbers) or 'unknown'.
+create or replace function public.invite_state(i public.invites) returns text
+language sql stable set search_path = public as $$
+  select case when i.id is null then 'unknown' when i.used_at is not null then 'used'
+              when i.expires_at <= now() then 'expired' when i.wrong_tries >= 5 then 'locked' else 'ok' end $$;
+
+-- Can this link still start a new account? Each may start three, so a mistyped email isn't fatal.
+create or replace function public.invite_open(i public.invites) returns text
+language sql stable set search_path = public as $$
+  select case when invite_state(i) = 'ok' and i.accounts >= 3 then 'full' else invite_state(i) end $$;
+
+-- What the invitation page shows before signing in. Says nothing about who was invited.
+create or replace function public.invite_status(p_token text) returns text
+language sql stable security definer set search_path = public as $$
+  select invite_open((select i from invites i where i.token = p_token)) $$;
+
+-- The app is invite-only: an account can only be started with an open invitation (or an organizer email).
+-- Refusing it here also means strangers can't make the app send emails.
 create or replace function public.handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
+  if not is_organizer_email(new.email) then
+    update invites i set accounts = accounts + 1
+     where i.token = new.raw_user_meta_data->>'invite' and invite_open(i) = 'ok';
+    if not found then raise exception 'Midwest FC is invite-only.'; end if;
+  end if;
   insert into profiles (id, email, is_admin)
   values (new.id, coalesce(new.email, ''), is_organizer_email(new.email))
   on conflict (id) do nothing;
@@ -568,6 +639,7 @@ language plpgsql security definer set search_path = public as $$
 declare p profiles := me(); c categories; m memberships;
 begin
   if p.blocked then raise exception 'Your account can''t join right now. Please contact the organizer.'; end if;
+  if not in_club(p.id) then raise exception 'Midwest FC is invite-only. Please ask the organizer for an invitation.'; end if;
   select * into c from categories where id = p_category and active;
   if not found then raise exception 'That game group isn''t available.'; end if;
   select * into m from memberships where user_id = p.id and category_id = p_category;
@@ -582,23 +654,90 @@ begin
   return jsonb_build_object('status', 'pending');
 end $$;
 
+-- Use an invitation. The person must know the number it was sent to, so a link that gets passed on isn't enough.
+-- Without p_token, the invitation the account was started with is used (they may have switched browser).
+-- Problems are returned, not raised, so that wrong numbers stay counted. Name and waiver come along, so nobody can
+-- use up an invitation without them.
+-- The person then waits for the organizer to approve them, once. After that they stay in until an organizer removes them.
+create or replace function public.redeem_invite(p_phone text, p_full_name text, p_accept_waiver boolean, p_token text default null)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare p profiles := me(); i invites; tok text := p_token; st text; cat text; ph text := norm_phone(p_phone);
+        nm text := clean_name(p_full_name);
+begin
+  if p.blocked then return jsonb_build_object('error', 'Your account can''t join right now. Please contact the organizer.'); end if;
+  perform 1 from profiles where id = p.id for update;
+  if in_club(p.id) then return jsonb_build_object('ok', true); end if;    -- a double tap, or already a member
+  if tok is null then select raw_user_meta_data->>'invite' into tok from auth.users where id = p.id; end if;
+  select * into i from invites where token = tok for update;
+  st := invite_state(i);
+  if st <> 'ok' then
+    return jsonb_build_object('state', st, 'error', case st
+      when 'used' then 'This invitation has already been used. Ask the organizer for a new one.'
+      when 'expired' then 'This invitation has expired. Ask the organizer for a new one.'
+      when 'locked' then 'Too many wrong numbers. Ask the organizer for a new invitation.'
+      else 'This invitation doesn''t work. Ask the organizer for a new one.' end);
+  end if;
+  if length(nm) < 2 then return jsonb_build_object('error', 'Please enter your full name.'); end if;
+  if length(nm) > 60 then return jsonb_build_object('error', 'That name is too long.'); end if;
+  if p.waiver_accepted_at is null and not coalesce(p_accept_waiver, false) then
+    return jsonb_build_object('error', 'Please accept the waiver to play.');
+  end if;
+  if ph is null then return jsonb_build_object('field', 'phone', 'error', 'Please check your mobile number.'); end if;
+  if ph <> i.phone then
+    update invites set wrong_tries = wrong_tries + 1 where id = i.id returning * into i;
+    if invite_state(i) = 'locked' then
+      return jsonb_build_object('state', 'locked', 'error', 'Too many wrong numbers. Ask the organizer for a new invitation.');
+    end if;
+    return jsonb_build_object('field', 'phone', 'error', 'That isn''t the number this invitation was sent to. ' ||
+      (5 - i.wrong_tries) || case when i.wrong_tries = 4 then ' try' else ' tries' end || ' left.' ||
+      case when i.phone like '+1%' then '' else ' Start with + and the country code.' end);
+  end if;
+  if number_taken(ph, p.id) then
+    return jsonb_build_object('field', 'phone', 'error', 'A member already has this number. If that''s you, sign out and sign in with the email you joined with.');
+  end if;
+  update invites set used_by = null where used_by = p.id;                  -- an earlier invitation to another number
+  update invites set used_at = now(), used_by = p.id where id = i.id;
+  update profiles set phone = i.phone, full_name = nm, waiver_accepted_at = coalesce(waiver_accepted_at, now()) where id = p.id;
+  foreach cat in array i.category_ids loop
+    insert into memberships (user_id, category_id, status, requested_at, decided_at, decided_by)
+    values (p.id, cat, 'pending', now(), null, null)
+    on conflict (user_id, category_id) do update
+      set status = 'pending', requested_at = now(), decided_at = null, decided_by = null
+      where memberships.status <> 'approved';
+  end loop;
+  perform notify_admins('invite_used', nm || ' wants to join',
+    nm || ' (' || p.email || ') used ' || coalesce('the invitation you made for ' || i.name, 'an invitation') || ' and wants to join ' ||
+    (select string_agg(name, ' and ' order by sort) from categories where id = any(i.category_ids)) ||
+    '. Check their number, then approve or decline them in the app under Organizer → Members.');
+  return jsonb_build_object('ok', true);
+end $$;
+
 create or replace function public.save_profile(p_full_name text, p_phone text, p_accept_waiver boolean,
                                                p_request text[] default null)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare p profiles := me(); cat text;
+declare p profiles := me(); cat text; ph text; nm text := clean_name(p_full_name);
 begin
-  if coalesce(length(trim(p_full_name)), 0) < 2 then raise exception 'Please enter your full name.'; end if;
-  if length(trim(p_full_name)) > 60 then raise exception 'That name is too long.'; end if;
+  if length(nm) < 2 then raise exception 'Please enter your full name.'; end if;
+  if length(nm) > 60 then raise exception 'That name is too long.'; end if;
   if p.waiver_accepted_at is null and not coalesce(p_accept_waiver, false) then
     raise exception 'Please accept the waiver to play.';
   end if;
-  if not p.is_admin and coalesce(array_length(p_request, 1), 0) = 0
-     and not exists (select 1 from memberships where user_id = p.id and status in ('pending','approved')) then
-    raise exception 'Please choose which games you want to join.';
+  if not in_club(p.id) then raise exception 'Midwest FC is invite-only. Please ask the organizer for an invitation.'; end if;
+  -- Someone who joined by invitation keeps the invited number; an organizer can change it.
+  ph := case when trim(coalesce(p_phone, '')) = coalesce(p.phone, '') or exists (select 1 from invites where used_by = p.id) then p.phone
+             else norm_phone(p_phone) end;
+  if ph is null and trim(coalesce(p_phone, '')) <> '' then
+    raise exception 'Please check your mobile number.';
+  end if;
+  -- An invited number is waiting for its owner, so it can't be taken here either.
+  if ph is distinct from p.phone and ph is distinct from norm_phone(p.phone)
+     and (number_taken(ph, p.id) or exists (select 1 from invites where phone = ph and invite_state(invites) = 'ok')) then
+    raise exception 'We couldn''t save that number. Ask the organizer to set it for you.';
   end if;
   update profiles
-     set full_name = trim(p_full_name),
-         phone = nullif(left(trim(coalesce(p_phone,'')), 30), ''),
+     set full_name = nm,
+         phone = ph,
          waiver_accepted_at = coalesce(waiver_accepted_at, case when p_accept_waiver then now() end)
    where id = p.id;
   foreach cat in array coalesce(p_request, '{}'::text[]) loop
@@ -696,7 +835,10 @@ begin
     'club', (select club_name from settings where id = 1),
     'me', jsonb_build_object('id', p.id, 'email', p.email, 'full_name', p.full_name, 'phone', p.phone,
                              'waiver', p.waiver_accepted_at is not null, 'is_admin', p.is_admin, 'blocked', p.blocked,
-                             'badges', badges_of(p.id)),
+                             'badges', badges_of(p.id), 'in_club', in_club(p.id),
+                             'has_invite', exists (select 1 from auth.users u join invites i on i.token = u.raw_user_meta_data->>'invite'
+                                                    where u.id = p.id and invite_state(i) = 'ok'),
+                             'phone_locked', exists (select 1 from invites where used_by = p.id)),
     'memberships', coalesce((select jsonb_agg(jsonb_build_object('category_id', c2.id, 'category', c2.name, 'badge', c2.badge,
                                                                  'status', m.status) order by c2.sort)
                                from categories c2 left join memberships m on m.category_id = c2.id and m.user_id = p.id
@@ -1714,6 +1856,76 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+create or replace function public.invite_json(i public.invites) returns jsonb
+language sql stable set search_path = public as $$
+  select jsonb_build_object('id', i.id, 'phone', i.phone, 'name', i.name, 'categories', to_jsonb(i.category_ids),
+    'token', i.token, 'sent_at', i.sent_at, 'started', i.accounts > 0, 'expires_at', i.expires_at, 'state', invite_open(i)) $$;
+
+-- Invite a mobile number. Inviting it again renews the invitation; a link that still works stays the same.
+create or replace function public.admin_invite(p_phone text, p_name text, p_categories text[]) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare a profiles := require_admin(); ph text := norm_phone(p_phone); nm text := nullif(left(clean_name(p_name), 60), '');
+        i invites; p profiles; fresh text := replace(gen_random_uuid()::text, '-', ''); cats text[];
+begin
+  if ph is null then raise exception 'That doesn''t look like a mobile number.'; end if;
+  select array_agg(id order by sort) into cats from categories where active and id = any(p_categories);
+  if cats is null then raise exception 'Choose at least one game group.'; end if;
+  select * into i from invites where phone = ph for update;
+  select * into p from profiles x where (norm_phone(x.phone) = ph or x.id = i.used_by) and (x.blocked or in_club(x.id))
+   order by x.blocked desc limit 1;
+  if found then
+    raise exception '% %', coalesce(p.full_name, p.email),
+      case when p.blocked then 'has this number and is blocked. Unblock them first.'
+           else 'already has this number and an account. Use Manage under Everyone to change their groups.' end;
+  end if;
+  insert into invites as v (phone, name, category_ids, token, created_by, expires_at)
+  values (ph, nm, cats, fresh, a.id, now() + interval '14 days')
+  on conflict (phone) do update set
+    name = coalesce(excluded.name, v.name), category_ids = excluded.category_ids, created_by = excluded.created_by,
+    created_at = now(), expires_at = excluded.expires_at, accounts = 0, wrong_tries = 0, used_at = null, used_by = null,
+    token   = case when invite_open(v) = 'ok' then v.token else excluded.token end,
+    sent_at = case when invite_open(v) = 'ok' then v.sent_at end
+  returning * into i;
+  return invite_json(i);
+end $$;
+
+create or replace function public.admin_invite_sent(p_invite bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare a profiles := require_admin();
+begin
+  update invites set sent_at = now() where id = p_invite and used_at is null;
+end $$;
+
+create or replace function public.admin_invite_cancel(p_invite bigint) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare a profiles := require_admin();
+begin
+  delete from invites where id = p_invite and used_at is null;
+  if not found then raise exception 'That invitation has already been used.'; end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- A member got a new number.
+create or replace function public.admin_set_phone(p_user uuid, p_phone text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare a profiles := require_admin(); ph text := norm_phone(p_phone); other text;
+begin
+  if ph is null then raise exception 'That doesn''t look like a mobile number.'; end if;
+  if exists (select 1 from invites where used_by = p_user) and not exists
+     (select 1 from profiles where id = p_user and is_admin) and not exists
+     (select 1 from memberships where user_id = p_user and status = 'approved') then
+    raise exception 'Approve them first. Their number is part of the request.';
+  end if;
+  select coalesce(full_name, email) into other from profiles x
+   where x.id <> p_user and norm_phone(x.phone) = ph and (x.blocked or in_club(x.id)) limit 1;
+  if found then raise exception '% already has this number.', other; end if;
+  update profiles set phone = ph where id = p_user;
+  if not found then raise exception 'Player not found.'; end if;
+  delete from invites where phone = ph and used_by is distinct from p_user;
+  update invites set phone = ph where used_by = p_user;
+  return jsonb_build_object('ok', true);
+end $$;
+
 create or replace function public.admin_members() returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare a profiles := require_admin();
@@ -1721,9 +1933,12 @@ begin
   return jsonb_build_object(
     'categories', (select jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'badge', c.badge) order by c.sort)
                      from categories c where c.active),
+    'invites', coalesce((select jsonb_agg(invite_json(i) order by i.sent_at is not null, i.created_at desc, i.id)
+                           from invites i where i.used_at is null), '[]'::jsonb),
     'people', coalesce((select jsonb_agg(jsonb_build_object(
         'id', p.id, 'name', p.full_name, 'email', p.email, 'phone', p.phone, 'blocked', p.blocked,
         'is_admin', p.is_admin, 'created_at', p.created_at,
+        'invited', (select jsonb_build_object('name', i.name, 'phone', i.phone) from invites i where i.used_by = p.id),
         'memberships', coalesce((select jsonb_object_agg(m.category_id, jsonb_build_object('status', m.status, 'requested_at', m.requested_at))
                                    from memberships m where m.user_id = p.id), '{}'::jsonb),
         'games_played', (select count(*) from registrations r join games g on g.id = r.game_id
@@ -1740,6 +1955,13 @@ begin
   select * into c from categories where id = p_category;
   if not found then raise exception 'Unknown game group.'; end if;
   select status into old from memberships where user_id = p_user and category_id = p_category;
+  if p_status = 'declined' and old = 'approved' then
+    raise exception 'They were already approved. To take them out, use Manage under Everyone.';
+  end if;
+  if p_status = 'approved' and old is distinct from 'approved'
+     and number_taken((select phone from profiles where id = p_user), p_user) then
+    raise exception 'Someone else in the club has the same mobile number. Remove or decline them first, or change the number.';
+  end if;
   insert into memberships (user_id, category_id, status, requested_at, decided_at, decided_by)
   values (p_user, p_category, p_status, now(), now(), a.id)
   on conflict (user_id, category_id) do update set status = p_status, decided_at = now(), decided_by = a.id;
@@ -1830,6 +2052,9 @@ begin
   select * into p from profiles where id = p_user;
   if not found then raise exception 'Player not found.'; end if;
   if p.blocked then raise exception '% is blocked. Unblock them first.', coalesce(p.full_name, p.email); end if;
+  if not is_member(p.id, g.category_id) then
+    raise exception '% isn''t approved for %. Approve them first.', coalesce(p.full_name, p.email), cat_name(g.category_id);
+  end if;
   if exists (select 1 from registrations where game_id = g.id and user_id = p_user
               and status in ('holding','confirmed','waitlisted','offered')) then
     raise exception '% is already on the list. Remove them first.', coalesce(p.full_name, p.email);
@@ -2088,6 +2313,12 @@ grant execute on function public.admin_board(bigint)                          to
 grant execute on function public.admin_add_games(text, date, date, time)      to authenticated;
 grant execute on function public.admin_delete_game(bigint)                    to authenticated;
 grant execute on function public.admin_members()                              to authenticated;
+grant execute on function public.admin_invite(text, text, text[])             to authenticated;
+grant execute on function public.admin_set_phone(uuid, text)                  to authenticated;
+grant execute on function public.admin_invite_sent(bigint)                    to authenticated;
+grant execute on function public.admin_invite_cancel(bigint)                  to authenticated;
+grant execute on function public.redeem_invite(text, text, boolean, text)     to authenticated;
+grant execute on function public.invite_status(text)                          to anon, authenticated;
 grant execute on function public.admin_set_membership(uuid, text, text)       to authenticated;
 grant execute on function public.admin_remove(bigint, boolean)                to authenticated;
 grant execute on function public.admin_add(bigint, uuid)                      to authenticated;

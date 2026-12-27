@@ -6,8 +6,9 @@ live, never a weakness that is still open.
 ## Who can do what
 | Who | How they are recognized | What they can reach |
 |---|---|---|
-| Visitor | nobody signed in | the sign-in page, `/api/config`, `/api/health`, `/api/calendar` (only turns two times into a calendar file), `public_config()` |
-| Signed in, not approved | code sent to their email | their own profile, history and membership requests |
+| Visitor | nobody signed in | the sign-in page, `/api/config`, `/api/health`, `/api/calendar` (only turns two times into a calendar file), `public_config()`, `invite_status()` for a link they hold |
+| Signed in, not in the club | an account started with an open invitation, or a removed member | using an invitation; their own history |
+| Invited, not approved | used an invitation with the number it was sent to | their own profile and membership requests |
 | Approved member | organizer approval, per group | that group's games and player names; their own sign-ups |
 | Organizer | `profiles.is_admin`, not blocked | everything under Organizer |
 | Server (Cloudflare Worker) | Supabase secret key | database functions that move money or send messages |
@@ -17,13 +18,16 @@ live, never a weakness that is still open.
 2. **Functions are private by default.** Grant a function to `authenticated` only if players need it, and add it to the list in `tests/security_test.sql`.
 3. **Every `admin_` function starts with `require_admin()`.** Every player function gets the person from `me()`, never from an argument.
 4. **Only emailed-code sign-ins count.** Password and anonymous sessions are refused by the database and the Worker.
-5. **Money follows Stripe, not the browser.** Spots are confirmed only by a signed Stripe webhook. One sign-up keeps one payment; any extra payment is returned.
-6. **Anything that sends email or calls a service has a limit.** The Gmail account also sends sign-in codes, so running out of email locks people out.
-7. **The server only calls known addresses:** Supabase, Stripe, Gmail and the browser push services in `src/push.js`.
-8. **Escape everything on screen** with `esc()`. The page policy in `public/_headers` blocks inline scripts, so use `addEventListener` or `.onclick`, never `onclick="…"`. A new outside service must be added to that policy.
-9. **Errors shown to visitors are generic.** Details go to the Cloudflare log.
-10. **No secrets, member names or personal emails in the repo.** Keys live in Cloudflare only.
-11. **A phone keeps the last home screen** (`fs_home`), so the app opens without signal. Signing out, or in as someone else, must clear it. The service worker never saves anything under `/api`.
+5. **No account without an invitation.** The database refuses new accounts that don't carry an open invitation (or an organizer email), so strangers can't make the app send email.
+   An invitation works for one person, with the number it was sent to; five wrong numbers lock it.
+   The number is typed, not proven, so the organizer's approval is the last check.
+6. **Money follows Stripe, not the browser.** Spots are confirmed only by a signed Stripe webhook. One sign-up keeps one payment; any extra payment is returned.
+7. **Anything that sends email or calls a service has a limit.** The Gmail account also sends sign-in codes, so running out of email locks people out.
+8. **The server only calls known addresses:** Supabase, Stripe, Gmail and the browser push services in `src/push.js`.
+9. **Escape everything on screen** with `esc()`. The page policy in `public/_headers` blocks inline scripts, so use `addEventListener` or `.onclick`, never `onclick="…"`. A new outside service must be added to that policy.
+10. **Errors shown to visitors are generic.** Details go to the Cloudflare log.
+11. **No secrets, member names or personal emails in the repo.** Keys live in Cloudflare only.
+12. **A phone keeps the last home screen** (`fs_home`), so the app opens without signal. Signing out, or in as someone else, must clear it. The service worker never saves anything under `/api`.
 
 ## Checks
 `bash tests/security.sh` runs the database and server security checks. It needs the local Postgres used by `tests/run.sh`.

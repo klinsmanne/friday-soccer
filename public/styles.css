@@ -267,6 +267,27 @@ ol.leaders .pos { width: 28px; text-align: center; font-family: var(--display); 
 ol.leaders .nm { flex: 1; }
 .trophy { font-size: 20px; }
 
+/* Invitations */
+.row-item .who span.wrap { white-space: normal; }
+.row-item .who span.wrap .tag { white-space: normal; border-radius: 10px; }
+.row-item .who span.wrap b { display: inline; white-space: normal; }
+.row-item .who .tag { color: var(--ok); }
+.row-item .who .tag.warn { color: var(--warn); }
+.row-item .who .tag.bad { color: var(--danger); }
+.row-item .who .tag.grey { color: var(--muted); }
+.hero, .card { overflow-wrap: anywhere; }
+.row-item .who .phone { display: inline-flex; align-items: center; min-height: 44px; font-size: 17px; font-weight: 700; color: var(--pitch-2); }
+.stack-mini { display: grid; gap: 8px; }
+.stack-mini .mini, .invite .row-item .mini { min-width: 44px; height: 44px; }
+.inline-checks { display: flex; flex-wrap: wrap; gap: 0 22px; margin-bottom: 16px; }
+.invite { border-top: 1px solid var(--line); padding-bottom: 12px; }
+.invite:first-of-type { border-top: 0; }
+.invite .row-item { border-top: 0; }
+.send-row { display: flex; gap: 8px; }
+.send-row .mini { flex: 1; padding: 0 4px; font-size: 14px; height: 44px; display: flex; align-items: center; justify-content: center; text-decoration: none; color: inherit; }
+.row-item .who span b.inline { display: inline; }
+input[readonly] { background: var(--bg); color: var(--muted); }
+
 /* Small comforts */
 .back { display: inline-flex; align-items: center; min-height: 44px; }
 .few { color: var(--lime); }

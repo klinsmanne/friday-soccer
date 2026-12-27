@@ -65,7 +65,7 @@ async function week(seed) {
   };
   await setTime(Date.parse('2026-10-12T19:00:00Z'));                       // Monday 2 PM
   await db.sql('truncate auth.users, games cascade');
-  await db.sql(`insert into auth.users (id, email) select ('00000000-0000-0000-0000-' || lpad(i::text, 12, '0'))::uuid, case when i = 1 then 'organizer@example.com' else 'p' || i || '@example.com' end from generate_series(1, 14) i`);
+  await db.sql(`insert into auth.users (id, email, raw_user_meta_data) select ('00000000-0000-0000-0000-' || lpad(i::text, 12, '0'))::uuid, case when i = 1 then 'organizer@example.com' else 'p' || i || '@example.com' end, auth.test_invited() from generate_series(1, 14) i`);
   await db.sql(`update profiles set full_name = 'P', waiver_accepted_at = now(), is_admin = (email = 'organizer@example.com')`);
   await db.sql(`insert into memberships (user_id, category_id, status) select id, 'friday', 'approved' from profiles where not is_admin`);
   await db.sql(`update categories set max_players = 6 where id = 'friday'`);

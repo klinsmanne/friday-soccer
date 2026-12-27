@@ -19,16 +19,18 @@ for (let i = 0; i < 50; i++) { try { await fetch(base); break; } catch { await n
 
 const browser = await chromium.launch();
 const problems = [];
-async function person(email) {
+async function person(email, link = base, reloadAtCode = false) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
   const page = await ctx.newPage();
   page.setDefaultTimeout(8000);
   await page.clock.setSystemTime(new Date('2026-10-11T19:00:00Z'));
   page.on('pageerror', (e) => problems.push(`${email}: ${e.message}`));
-  page.on('console', (m) => { if (m.type() === 'error' && !/ERR_INTERNET_DISCONNECTED|ERR_FAILED|status of 400/.test(m.text())) problems.push(`${email}: ${m.text()} ${m.location().url}`); });
-  await page.goto(base);
+  page.on('console', (m) => { if (m.type() === 'error' && !/ERR_INTERNET_DISCONNECTED|ERR_FAILED|status of (400|422|500)/.test(m.text())) problems.push(`${email}: ${m.text()} ${m.location().url}`); });
+  await page.goto(link);
   await page.fill('#email', email);
   await page.click('text=Send my code');
+  await page.locator('#code').waitFor(); await screen(page, 'code');
+  if (reloadAtCode) { await page.reload(); await page.locator('#code').waitFor(); }
   await page.fill('#code', '123456');
   await page.click('button:has-text("Sign in")');
   return page;
@@ -43,28 +45,72 @@ const goto = async (page, hash) => { await page.evaluate((h) => { location.hash 
 const setNow = async (iso, ...pages) => { await fetch(`${base}/__time?t=${encodeURIComponent(iso)}`); for (const p of pages) await p.clock.setSystemTime(new Date(iso)); };
 
 try {
-  // Joining
-  const player = await person('player@example.com');
-  await player.fill('#n', 'Sam Player');
-  await player.check('input[value=friday]');
-  await player.check('#w');
-  await Promise.all([player.waitForResponse('**/rpc/get_home'), player.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))]);
-  await player.waitForTimeout(200);
-  assert.equal(await player.inputValue('#n'), 'Sam Player'); ok('switching apps doesn’t wipe the join form');
-  await screen(player, 'join');
-  await player.click('text=Send my request');
-  await see(player, 'Almost there');
-  await screen(player, 'pending'); ok('a new player asks to join and sees they are waiting');
-
+  // Inviting and joining
   const boss = await person('organizer@example.com');
   await boss.fill('#n', 'Olly Organizer');
   await boss.check('#w');
   await boss.click('button:has-text("Continue")');
-  await see(boss, '1 membership request');
+  await see(boss, 'Friday Games');
   await goto(boss, '#/admin/members');
+  await boss.fill('#nums', 'Sam Player (312) 555-0142'); await boss.click('text=Make the links'); await see(boss, 'not joined yet (1)');
+  await boss.fill('#nums', '312-555-0143, Pat Lee\nnot a number');
+  await boss.uncheck('#invite input[value=friday]'); await boss.check('#invite input[value=wednesday]');
+  await boss.click('text=Make the links');
+  await see(boss, 'Invited, not joined yet (2)'); await see(boss, 'look like a mobile number');
+  assert.equal(await boss.inputValue('#nums'), 'not a number');
+  assert.deepEqual([await boss.isChecked('#invite input[value=friday]'), await boss.isChecked('#invite input[value=wednesday]')], [false, true]); ok('fixing a wrong line keeps the chosen group');
+  await boss.fill('#nums', '312-555-0144, 312-555-0145'); await boss.click('text=Make the links'); await see(boss, 'Put each number on its own line');
+  await boss.fill('#nums', ''); ok('two numbers on one line are not half accepted');
+  await screen(boss, 'invites'); ok('the organizer invites several numbers and keeps the line that was wrong');
+  const card = boss.locator('.invite', { hasText: 'Sam Player' });
+  const [wa, sms] = await Promise.all(['WhatsApp', 'Text'].map((t) => card.locator(`a:has-text("${t}")`).getAttribute('href')));
+  assert.match(wa, /^https:\/\/wa\.me\/13125550142\?text=Sam/); assert.match(sms, /^sms:\+13125550142\?&body=Sam/);
+  const link = /http\S+\/#\/join\/\w+/.exec(decodeURIComponent(wa))[0];
+  await card.locator('[data-copy]').evaluate((el) => { navigator.clipboard.writeText = async (t) => { window.copied = t; }; el.click(); });
+  await card.locator('text=Sent').first().waitFor(); assert.ok((await boss.evaluate(() => window.copied)).includes(link)); ok('each invitation goes to its own number, with its own link');
+
+  const stranger = await person('stranger@example.com').catch(() => null) || browser.contexts().at(-1).pages()[0];
+  await see(stranger, 'We don\'t know that email'); await screen(stranger, 'not-invited'); ok('someone without an invitation can’t sign in');
+  await stranger.fill('#email', 'mail-down@example.com'); await stranger.click('text=Send my code');
+  await see(stranger, 'couldn\'t send the email'); ok('an email outage isn’t blamed on the player');
+  await stranger.goto(`${base}/#/join/00000000000000000000`); await stranger.reload();
+  await see(stranger, 'This invitation doesn\'t work'); ok('a made-up link is turned away');
+
+  const player = await person('player@example.com', link, true); ok('coming back from the email app carries on at the code');
+  await see(player, 'Tell us who you are'); assert.ok(!player.url().includes('join'));
+  await player.fill('#n', 'Half typed'); await player.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await player.waitForTimeout(400);
+  assert.equal(await player.inputValue('#n'), 'Half typed'); ok('switching apps while joining keeps what was typed');
+  await player.fill('#p', '312 555 0143'); await player.fill('#n', 'Sam Player'); await player.check('#w');
+  await player.click('button:has-text("Send my request")');
+  await see(player, '4 tries left'); assert.equal(await player.evaluate(() => document.activeElement.id), 'p'); await screen(player, 'join'); ok('the link needs the number it was sent to');
+  await player.fill('#p', '(312) 555-0142'); await player.click('button:has-text("Send my request")');
+  await see(player, 'Almost there');
+  await screen(player, 'pending'); ok('the new player sees they are waiting');
+
+  await stranger.goto(link); await stranger.reload();
+  await see(stranger, 'This link has been used'); await screen(stranger, 'used-link'); ok('a forwarded link is dead once used');
+
+  await goto(boss, '#/'); await boss.reload(); await see(boss, '1 membership request');
+  await goto(boss, '#/admin/members');
+  await see(boss, '✓ Typed the number you invited'); await see(boss, '(312) 555-0142');
   await screen(boss, 'members');
+  await boss.click('button:has-text("Decline")'); await see(boss, 'You can still approve them later'); await boss.click('text=Go back');
   await boss.click('button:has-text("Approve")');
-  await see(boss, 'No requests waiting'); ok('the organizer approves them');
+  await see(boss, 'No requests waiting'); ok('the organizer sees the number, checks it is the one they invited, and approves');
+
+  // Changing a name and a number
+  await player.reload(); await see(player, 'Friday Games'); await goto(player, '#/profile');
+  await player.locator('#p[readonly]').waitFor();
+  await player.fill('#n', 'splayer'); await player.click('button:has-text("Save")'); await see(player, 'splayer'); ok('a player changes their name whenever they like');
+  await boss.reload(); await see(boss, 'Invited as'); await screen(boss, 'renamed'); ok('the organizer still sees who was invited');
+  await boss.locator('.person', { hasText: 'splayer' }).locator('text=Manage').click();
+  await boss.click('text=Change mobile number'); await boss.fill('#np', '312 555 0199'); await boss.click('.modal button:has-text("Save")');
+  await see(boss, '(312) 555-0199'); ok('the organizer changes a member’s number');
+  // A screen saved on the phone before the app was invite-only doesn't say whether they are in the club
+  await player.evaluate(() => { const c = JSON.parse(localStorage.fs_home); delete c.home.me.in_club; localStorage.fs_home = JSON.stringify(c); });
+  await goto(player, '#/profile'); await player.reload(); await player.locator('#n').waitFor();
+  await player.fill('#n', 'Sam Player'); await player.click('button:has-text("Save")'); await see(player, 'Coming soon');
+  await boss.reload(); await see(boss, 'Sam Player'); assert.equal(await boss.locator('.person', { hasText: 'splayer' }).count(), 0); ok('a member with an old saved screen can still save their profile');
 
   // Scheduling
   await goto(boss, '#/admin/games');
@@ -228,8 +274,8 @@ try {
   let stalled = true;
   await player.route('**/rpc/get_home', async (r) => { if (!stalled) return r.continue(); stalled = false; await new Promise((x) => setTimeout(x, 900)); return r.abort('internetdisconnected'); });
   await goto(player, '#/'); await player.reload(); await player.waitForTimeout(200);
-  await goto(player, '#/profile'); await player.fill('#p', '555 0100'); await player.waitForTimeout(1000);
-  assert.equal(await player.inputValue('#p'), '555 0100'); ok('a load that fails late doesn’t wipe the page they are on');
+  await goto(player, '#/profile'); await player.fill('#n', '555 0100'); await player.waitForTimeout(1000);
+  assert.equal(await player.inputValue('#n'), '555 0100'); ok('a load that fails late doesn’t wipe the page they are on');
   await player.unroute('**/rpc/get_home');
 
   // Signing out, with a second tab open

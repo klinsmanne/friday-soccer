@@ -1001,50 +1001,69 @@ const weekdayOf = (id) => DAYS.findIndex((x) => x.toLowerCase() === id);
 const dateOf = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(t));   // 2027-01-08, in Central Time
 const addDays = (date, n) => new Date(Date.parse(date) + n * 864e5).toISOString().slice(0, 10);
 
-// What the organizer's home screen says when games are running out, or '' when there are enough. A group with no games is
-// only mentioned when nothing at all is scheduled, so a group that isn't playing yet doesn't nag every week.
+const onDay = (id, iso) => new Date(dateOf(iso)).getUTCDay() === weekdayOf(id);   // a one-off game on another day isn't one of the weekly ones
+
+// Which groups are running out, and how many weekly games each has left. A group with none left counts if it is the Friday game or
+// has a Man of the Match, so one that hasn't started playing doesn't nag.
+const runningOut = (id, left) => weekdayOf(id) >= 0 && left < FEW_GAMES
+  && (left > 0 || id === 'friday' || S.home.sections.some((s) => s.category_id === id && s.last_motm));
+const gamesLeft = (id, games) => games.filter((g) => !g.is_test && !['done', 'cancelled'].includes(g.phase) && onDay(id, g.kickoff_at)).length;
+
 function lowGames(sections) {
-  const left = sections.map((s) => [weekdayOf(s.category_id), viewsOf(s).filter((v) => !v.game.is_test && !['done', 'cancelled'].includes(v.game.phase)).length
-    + s.upcoming.filter((u) => !u.cancelled).length]);
-  if (left.every(([, n]) => !n)) return 'No games are coming up';
-  const [day, n] = left.find(([d, x]) => d >= 0 && x && x < FEW_GAMES) || [];
-  return n ? `Only ${n} ${DAYS[day]} game${n === 1 ? '' : 's'} left` : '';
+  for (const s of sections) {
+    const id = s.category_id, day = DAYS[weekdayOf(id)];
+    const left = gamesLeft(id, viewsOf(s).map((v) => v.game)) + s.upcoming.filter((u) => !u.cancelled && onDay(id, u.kickoff_at)).length;
+    if (runningOut(id, left)) return left ? `Only ${left} ${day} game${left === 1 ? '' : 's'} left` : `No ${day} games are coming up`;
+  }
+  return '';
 }
 
-// The next dates to offer: they follow the last game already scheduled, so a week that was left out or cancelled isn't offered again.
-function nextDates(category, games) {
+// The next dates to offer. They follow the last weekly game on the schedule, so a week left out or cancelled before it isn't offered again.
+function nextDates(id, games) {
   const today = dateOf(Date.now());
-  const last = games.filter((g) => !g.is_test).map((g) => dateOf(g.kickoff_at)).reduce((a, b) => (b > a ? b : a), today);
+  const last = games.filter((g) => !g.is_test && onDay(id, g.kickoff_at)).map((g) => dateOf(g.kickoff_at)).reduce((a, b) => (b > a ? b : a), today);
   const first = addDays(last, 1);
-  const wait = (weekdayOf(category.id) - new Date(first).getUTCDay() + 7) % 7;
+  const wait = (weekdayOf(id) - new Date(first).getUTCDay() + 7) % 7;
   return Array.from({ length: NEXT_GAMES }, (_, i) => addDays(first, wait + i * 7));
 }
 
 // Asks which of the next dates to add, then adds them. Resolves with true when the list of games may have changed.
-async function addNextGames(c, dates) {
-  const day = DAYS[weekdayOf(c.id)];
+async function addNextGames(c, title, dates) {
   const label = (n) => (n ? `Add ${n} game${n === 1 ? '' : 's'}` : 'Choose at least one date');
   const kickoff = timeOf(`2000-01-01T${c.kickoff_time}-06:00`);
-  const picked = await modal({ title: `Add the next ${dates.length} ${day}s?`,
-    text: `Untick any week you're not playing. Each game is at ${esc(kickoff)}, ${esc(c.location)}, ${money(c.price_cents)}, ${c.max_players} spots.`,
-    html: `<form class="weeks">${dates.map((d) => `<label class="check"><input type="checkbox" name="${d}" checked> ${esc(longDay(`${d}T12:00:00Z`))}</label>`).join('')}</form>`,
-    buttons: [{ label: label(dates.length), value: true }, { label: 'Cancel', cls: 'secondary', value: false }],
-    setup: (dialog) => {
-      const btn = dialog.querySelector('[data-i="0"]');
-      dialog.querySelector('form').onchange = (e) => { const n = e.currentTarget.querySelectorAll(':checked').length; btn.textContent = label(n); btn.disabled = !n; };
-    } });
-  if (!picked) return false;
-  const chosen = dates.filter((d) => d in picked);
-  // One request for each unbroken run of weeks. Adding a game that is already there does nothing, so trying again is safe.
-  const runs = [];
-  for (const d of chosen) { const run = runs.at(-1); if (run && addDays(run[1], 7) === d) run[1] = d; else runs.push([d, d]); }
-  let added = 0;
-  try {
-    for (const [first, last] of runs) added += (await rpc('admin_add_games', { p_category: c.id, p_first: first, p_last: last, p_time: null })).added;
-    toast(added ? `${added} game${added === 1 ? '' : 's'} added` : 'Those games were already there');
-  } catch (e) { toast(`${e.message} Check the list: some of the games may be missing.`, 8000); }
-  S.homeAt = 0;
-  return true;
+  let chosen = dates, problem = '';
+  for (;;) {
+    const picked = await modal({ title: `${title}?`,
+      text: `${problem ? `<b>${esc(problem)}</b><br>` : ''}${esc(kickoff)} · ${esc(c.location)} · ${money(c.price_cents)} · ${c.max_players} spots<br>
+        Uncheck any week you're not playing. Sign-ups open by themselves the ${DAYS[c.opens_dow]} before each game.`,
+      html: `<form><div class="weeks">${dates.map((d) => `<label class="check"><input type="checkbox" name="${d}" ${chosen.includes(d) ? 'checked' : ''}> ${esc(dayOf(`${d}T18:00:00Z`))}</label>`).join('')}</div>
+        <p class="muted small" role="status">${chosen.length} of ${dates.length} chosen</p></form>`,
+      buttons: [{ label: label(chosen.length), value: true }, { label: 'Cancel', cls: 'secondary', value: false }],
+      setup: (dialog) => {
+        const btn = dialog.querySelector('[data-i="0"]'), opened = performance.now();
+        // The second half of a double tap on the button that opened this would land on a date and uncheck it.
+        dialog.addEventListener('click', (e) => { if (performance.now() - opened < 500) { e.preventDefault(); e.stopPropagation(); } }, true);
+        dialog.querySelector('form').onchange = (e) => {
+          const n = e.currentTarget.querySelectorAll(':checked').length;
+          btn.textContent = label(n); btn.disabled = !n;
+          dialog.querySelector('[role=status]').textContent = `${n} of ${dates.length} chosen`;
+        };
+      } });
+    if (!picked) return !!problem;
+    chosen = dates.filter((d) => d in picked);
+    // One request for each unbroken run of weeks.
+    const runs = [];
+    for (const d of chosen) { const run = runs[runs.length - 1]; if (run && addDays(run[1], 7) === d) run[1] = d; else runs.push([d, d]); }
+    S.homeAt = 0;
+    try {
+      for (const [first, last] of runs) await rpc('admin_add_games', { p_category: c.id, p_first: first, p_last: last, p_time: null });
+      toast(chosen.length === 1 ? '1 game is on the schedule ✓' : `${chosen.length} games are on the schedule ✓`);
+      return true;
+    } catch (e) {
+      // Some may be in already. Adding a game that is there does nothing, so ask again with the same choices.
+      problem = `${e.message} Some games may be missing. It's safe to add them again.`;
+    }
+  }
 }
 
 async function adminGames(shell) {
@@ -1056,11 +1075,10 @@ async function adminGames(shell) {
     <div class="btn-row" style="margin-bottom:14px"><button class="btn dark" id="add-weekly">Add weekly games</button><button class="btn secondary" id="add-one">Add one game</button></div>
     ${cats.map((c) => {
       const list = d.games.filter((g) => g.category_id === c.id);
-      const left = list.filter((g) => !g.is_test && !['done', 'cancelled'].includes(g.phase)).length;
-      const offer = c.active && weekdayOf(c.id) >= 0 && left < FEW_GAMES;
-      return `<h2 class="section-title">${esc(c.name)} ${badgeHtml([c.badge])}</h2><section class="card">
-        ${offer ? `<p><b>${left ? `Only ${left} game${left === 1 ? '' : 's'} left.` : 'No games are coming up.'}</b></p>
-          <button class="btn" data-next="${esc(c.id)}">Add the next ${NEXT_GAMES} ${DAYS[weekdayOf(c.id)]}s</button>` : ''}
+      const left = gamesLeft(c.id, list), offer = c.active && runningOut(c.id, left);
+      return `<h2 class="section-title" tabindex="-1" data-group="${esc(c.id)}">${esc(c.name)} ${badgeHtml([c.badge])}</h2><section class="card">
+        ${offer ? `<p style="margin-top:0"><b>${left ? `Only ${left} game${left === 1 ? '' : 's'} left.` : `No ${DAYS[weekdayOf(c.id)]} games are coming up.`}</b></p>
+          <button class="btn" data-next="${esc(c.id)}">Add ${NEXT_GAMES} ${left ? 'more ' : ''}${DAYS[weekdayOf(c.id)]}s</button>` : ''}
         ${list.length ? list.map((g) => `<a class="row-item linkrow" href="#/admin/game/${g.id}">
           <div class="who"><b>${esc(dayOf(g.kickoff_at))} · ${esc(timeOf(g.kickoff_at))}</b><span>${esc(phaseText(g))}</span></div>
           <span class="tag ${g.phase === 'open' ? '' : 'grey'}">${g.spots_taken}/${g.max_players}</span><span class="chev">›</span></a>`).join('')
@@ -1086,7 +1104,11 @@ async function adminGames(shell) {
   };
   app.querySelectorAll('[data-next]').forEach((b) => {
     const c = cats.find((x) => x.id === b.dataset.next);
-    b.onclick = () => once(b, async () => { if (await addNextGames(c, nextDates(c, d.games.filter((g) => g.category_id === c.id))) && !movedOn(here)) await adminGames(shell); });
+    b.onclick = () => once(b, async () => {
+      if (!await addNextGames(c, b.textContent, nextDates(c.id, d.games.filter((g) => g.category_id === c.id))) || movedOn(here)) return;
+      await adminGames(shell);
+      app.querySelector(`[data-group="${c.id}"]`)?.focus({ preventScroll: true });
+    });
   });
   document.getElementById('add-weekly').onclick = () => add(true);
   document.getElementById('add-one').onclick = () => add(false);

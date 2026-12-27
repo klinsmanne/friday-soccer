@@ -61,7 +61,7 @@ async function authCall(path, body) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     const err = new Error(d.msg || d.error_description || d.message || 'Something went wrong. Please try again.');
-    err.status = r.status;
+    err.status = r.status; err.code = d.error_code;
     throw err;
   }
   return d;
@@ -87,6 +87,16 @@ async function token() {
     await S.refreshing;
   }
   return S.session && S.session.access_token;
+}
+
+// The one question a visitor can ask before signing in: does this invitation still work?
+async function inviteStatus(tok) {
+  const c = await config();
+  const r = await fetch(`${c.supabaseUrl}/rest/v1/rpc/invite_status`, {
+    method: 'POST', headers: { apikey: c.supabaseKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_token: tok }),
+  });
+  if (!r.ok) throw new Error('Couldn\'t check your invitation. Please try again.');
+  return r.json();
 }
 
 async function rpc(fn, args = {}) {
@@ -128,13 +138,17 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 
 async function route() {
   clearInterval(S.poll); clearInterval(S.refreshTimer);
-  if (!S.session) return renderSignIn();
+  // A personal invitation link: remember it, and take it out of the address bar.
+  const invited = /^#\/join\/([\w-]{8,64})$/.exec(location.hash);
+  if (invited) { store('fs_invite', invited[1]); S.home = null; history.replaceState(null, '', '/'); }
+  if (!S.session) return stored('fs_invite') ? renderInvited() : renderSignIn();
   const h = location.hash.replace(/^#/, '') || '/';
   try {
     if (!S.home) S.home = await rpc('get_home');
     const me = S.home.me;
-    const hasRequest = S.home.memberships.some((m) => m.status === 'pending' || m.status === 'approved');
-    if (!me.full_name || !me.waiver || (!me.is_admin && !hasRequest)) return renderProfile(true);
+    if (!me.in_club) return stored('fs_invite') || me.has_invite ? renderProfile(true) : renderInviteOnly();
+    store('fs_invite', null);
+    if (!me.full_name || !me.waiver) return renderProfile(true);
     if (h.startsWith('/admin') && me.is_admin) { const [, , tab, id] = h.split('/'); return renderAdmin(tab || 'games', id); }
     if (h === '/profile') return renderProfile(false);
     if (h === '/history') return await renderHistory();
@@ -153,24 +167,77 @@ function topBar(right = '') {
 }
 
 // ---------- sign in ----------
+const BAD_INVITE = {
+  used: ['This link has been used', 'Each invitation works for one person. If you joined with it, sign in with your email. If not, ask the organizer for your own.'],
+  expired: ['This invitation has expired', 'Ask the organizer to send you a new one.'],
+  locked: ['This invitation is locked', 'The wrong mobile number was entered too many times. Ask the organizer to send you a new one.'],
+  full: ['This link has been tried too often', 'If you already started joining, sign in with the same email. If not, ask the organizer to send you a new one.'],
+  unknown: ['This invitation doesn\'t work', 'Check that you opened the whole link, or ask the organizer to send you a new one.'],
+};
+
+async function renderInvited() {
+  let state;
+  try { state = await inviteStatus(stored('fs_invite')); } catch (e) {
+    app.innerHTML = `${topBar()}<div class="card center"><p>${esc(e.message)}</p><button class="btn" id="retry">Try again</button></div>`;
+    document.getElementById('retry').onclick = () => route();
+    return;
+  }
+  if (state === 'ok') return renderSignIn();
+  store('fs_invite', null);
+  renderBadInvite(state);
+}
+
+function renderBadInvite(state) {
+  const [title, text] = BAD_INVITE[state] || BAD_INVITE.unknown;
+  app.innerHTML = `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>${esc(title)}</h1><p class="muted">${esc(text)}</p></div>
+    <section class="card"><button class="btn" id="in">${S.session ? 'Continue' : 'Sign in'}</button></section>`;
+  document.getElementById('in').onclick = () => { S.home = null; route(); };
+}
+
+// Signed in, but not in the club: never invited, or removed.
+function renderInviteOnly() {
+  app.innerHTML = `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>You need an invitation</h1></div>
+    <section class="card center"><p>Midwest FC is invite-only. Ask the organizer to invite your mobile number, then open the personal link they send you.</p>
+      <p class="muted small">Signed in as ${esc(S.home.me.email)}</p><button class="btn secondary" id="out">Sign out</button></section>`;
+  document.getElementById('out').onclick = signOut;
+}
+
+// Members get a code. A new email address only gets one with an open invitation; the database checks it.
+async function sendCode() {
+  const invite = stored('fs_invite');
+  try { return await authCall('otp', { email: S.email, create_user: false }); }
+  catch (e) { if (e.code !== 'otp_disabled' && e.status !== 422) throw e; }
+  // No account yet: only an open invitation, or an organizer's email, can start one.
+  try { return await authCall('otp', { email: S.email, create_user: true, data: invite ? { invite } : {} }); }
+  catch (e) {
+    if (e.status !== 500) throw e;
+    if (/sending/i.test(e.message)) throw new Error('We couldn\'t send the email. Please try again in a few minutes.');
+    if (invite && await inviteStatus(invite) === 'ok') throw new Error('Something went wrong on our side. Please try again in a minute.');
+    throw new Error(invite ? 'This invitation can\'t be used any more. Ask the organizer for a new one.'
+      : 'We don\'t know that email. Check the spelling. If you\'re new, open the personal link the organizer sent you.');
+  }
+}
+
 function renderSignIn(step = 'email', error = '') {
+  const invited = Boolean(stored('fs_invite'));
   if (step === 'email') {
     app.innerHTML = `
-      <div class="hero"><img src="/icons/icon-192.png" alt=""><h1>Midwest FC</h1>
-      <p class="muted">Pickup soccer · members sign-up</p></div>
+      <div class="hero"><img src="/icons/icon-192.png" alt=""><h1>${invited ? 'You\'re invited!' : 'Midwest FC'}</h1>
+      <p class="muted">${invited ? 'Join Midwest FC pickup soccer' : 'Pickup soccer · members sign-up'}</p></div>
       <form class="card" id="f">
         <label for="email">Your email</label>
         <input id="email" type="email" inputmode="email" autocomplete="email" required placeholder="you@example.com" value="${esc(S.email)}">
         <p class="muted small">We'll email you a sign-in code. No password needed.</p>
         <button class="btn" type="submit">Send my code</button>
-        <div class="err">${esc(error)}</div>
+        <div class="err" role="alert">${esc(error)}</div>
+        ${invited ? '' : '<p class="muted small center">Midwest FC is invite-only. New here? Open the personal link the organizer sent you.</p>'}
       </form>`;
     const f = document.getElementById('f');
     f.onsubmit = async (e) => {
       e.preventDefault();
       S.email = f.email.value.trim().toLowerCase();
       const b = f.querySelector('button'); b.disabled = true; b.textContent = 'Sending…';
-      try { await authCall('otp', { email: S.email, create_user: true }); renderSignIn('code'); }
+      try { await sendCode(); renderSignIn('code'); }
       catch (err) { renderSignIn('email', err.message); }
     };
     return;
@@ -191,7 +258,7 @@ function renderSignIn(step = 'email', error = '') {
   f.code.focus();
   document.getElementById('back').onclick = () => renderSignIn('email');
   document.getElementById('again').onclick = async () => {
-    try { await authCall('otp', { email: S.email, create_user: true }); toast('New code sent'); } catch (e) { toast(e.message); }
+    try { await sendCode(); toast('New code sent'); } catch (e) { toast(e.message); }
   };
   f.onsubmit = async (e) => {
     e.preventDefault();
@@ -204,31 +271,33 @@ function renderSignIn(step = 'email', error = '') {
 }
 
 // ---------- profile + membership requests ----------
+const showPhone = (p) => String(p || '').replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
+
 function renderProfile(first) {
-  const h = S.home, me = h.me;
-  const requestable = h.memberships.filter((m) => !['pending', 'approved'].includes(m.status));
+  const h = S.home, me = h.me, joining = !me.in_club;
+  const requestable = first ? [] : h.memberships.filter((m) => !['pending', 'approved'].includes(m.status));
   const statusText = { approved: 'Member', pending: 'Waiting for approval', declined: 'Not approved', removed: 'Removed' };
   app.innerHTML = `${first ? '' : topBar('<a class="iconbtn" href="#/">Done</a>')}
-    ${first ? `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>Join Midwest FC</h1><p class="muted">Tell us who you are and which games you play.</p></div>` : ''}
+    ${first ? `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>Join Midwest FC</h1><p class="muted">${joining ? 'Last step: tell us who you are.' : 'Tell us who you are.'}</p></div>` : ''}
     <form class="card" id="f">
       ${first ? '' : '<h2>Your profile</h2>'}
-      <label for="n">Full name</label>
+      <label for="n">${first ? 'Full name' : 'Name other players see'}</label>
       <input id="n" type="text" autocomplete="name" required placeholder="First and last name" value="${esc(me.full_name)}">
-      <p class="muted small">Shown on the player list.</p>
-      <label for="p">Phone (optional)</label>
-      <input id="p" type="tel" autocomplete="tel" placeholder="(555) 123-4567" value="${esc(me.phone)}">
-      <p class="muted small">Only the organizer can see it.</p>
+      <p class="muted small">Shown on the player list. ${first ? 'You can change it later.' : 'Change it whenever you like.'}</p>
+      <label for="p">Mobile number</label>
+      <input id="p" type="tel" autocomplete="tel" ${me.is_admin ? '' : 'required'} ${me.phone_locked ? 'readonly' : ''} placeholder="(555) 123-4567" value="${esc(showPhone(me.phone))}">
+      <p class="muted small">${joining ? 'Use the number your invitation was sent to. ' : ''}Only the organizer can see it.${me.phone_locked ? ' New number? Ask the organizer to change it.' : ''}</p>
       ${!first ? `<label>Your groups</label>
         ${h.memberships.map((m) => `<div class="row-item"><div class="who"><b>${esc(m.category)}</b></div>
           ${m.status ? `<span class="tag ${m.status === 'approved' ? '' : m.status === 'pending' ? 'warn' : 'grey'}">${statusText[m.status]}</span>` : '<span class="tag grey">Not a member</span>'}</div>`).join('')}` : ''}
-      ${requestable.length && !(me.is_admin && first) ? `<label>${first ? 'Which games do you want to join?' : 'Ask to join'}</label>
+      ${requestable.length ? `<label>Ask to join</label>
         ${requestable.map((m) => `<label class="check"><input type="checkbox" name="req" value="${esc(m.category_id)}"> ${esc(m.category)}</label>`).join('')}
-        <p class="muted small">The organizer approves every new member. You'll get an email once you're in.</p>` : ''}
+        <p class="muted small">The organizer approves requests. You'll get an email once you're in.</p>` : ''}
       ${me.waiver ? '' : `<div class="waiver">${esc(WAIVER)}</div>
         <label class="check"><input type="checkbox" id="w" required> I have read and agree to this</label>`}
-      <button class="btn" type="submit" style="margin-top:18px">${first ? (me.is_admin ? 'Continue' : 'Send my request') : 'Save'}</button>
-      <div class="err"></div>
-      ${first ? '' : `<p class="center small muted">Signed in as ${esc(me.email)} · <button class="linkbtn" type="button" id="out">Sign out</button></p>`}
+      <button class="btn" type="submit" style="margin-top:18px">${first ? (joining ? 'Join' : 'Continue') : 'Save'}</button>
+      <div class="err" role="alert"></div>
+      ${first && !joining ? '' : `<p class="center small muted">Signed in as ${esc(me.email)} · <button class="linkbtn" type="button" id="out">Sign out</button></p>`}
     </form>`;
   const f = document.getElementById('f');
   const out = document.getElementById('out');
@@ -236,11 +305,19 @@ function renderProfile(first) {
   f.onsubmit = async (e) => {
     e.preventDefault();
     const req = [...f.querySelectorAll('input[name=req]:checked')].map((x) => x.value);
+    const b = f.querySelector('button[type=submit]'); b.disabled = true;
     try {
+      if (!me.in_club) {
+        const r = await rpc('redeem_invite', { p_phone: f.p.value, p_token: stored('fs_invite') });
+        if (r.state) { store('fs_invite', null); return renderBadInvite(r.state); }
+        if (r.error) throw new Error(r.error);
+        me.in_club = true;   // if saving the rest fails, trying again won't use the invitation twice
+        kick();
+      }
       await rpc('save_profile', { p_full_name: f.n.value, p_phone: f.p.value, p_accept_waiver: !!(f.w && f.w.checked), p_request: req.length ? req : null });
       if (req.length) kick();
-      S.home = null; location.hash = '#/'; toast(req.length ? 'Request sent ✓' : 'Saved'); route();
-    } catch (err) { f.querySelector('.err').textContent = err.message; }
+      S.home = null; location.hash = '#/'; toast(req.length ? 'Request sent ✓' : joining ? 'Request sent ✓' : 'Saved'); route();
+    } catch (err) { b.disabled = false; f.querySelector('.err').textContent = err.message; }
   };
 }
 
@@ -268,8 +345,8 @@ function renderPending() {
       ${pending.length ? `<p>Thanks, <b>${esc(h.me.full_name)}</b>! Your request to join <b>${pending.map((m) => esc(m.category)).join('</b> and <b>')}</b>
         is waiting for the organizer's approval.</p><p class="muted">We'll email you at ${esc(h.me.email)} as soon as you're approved.
         Then you'll see the games here and can sign up when sign-ups open.</p>`
-        : `<p>You're not a member of any game group right now.</p><p class="muted">Ask to join from your profile.</p>`}
-      <a class="btn secondary" href="#/profile" style="margin-top:8px">${pending.length ? 'View my profile' : 'Ask to join'}</a>
+        : '<p>There are no game groups right now.</p>'}
+      <a class="btn secondary" href="#/profile" style="margin-top:8px">View my profile</a>
     </section>
     <p class="center small"><button class="linkbtn muted" id="out">Sign out</button></p>`;
   document.getElementById('out').onclick = signOut;
@@ -279,7 +356,12 @@ function renderPending() {
 
 // ---------- home ----------
 async function loadHome() {
-  try { S.home = await rpc('get_home'); if (['', '#', '#/'].includes(location.hash)) renderHome(); } catch {}
+  try {
+    S.home = await rpc('get_home');
+    const me = S.home.me;
+    if (!me.in_club || !me.full_name || !me.waiver) { if (!document.getElementById('n')) route(); return; }   // still joining: keep what they typed
+    if (['', '#', '#/'].includes(location.hash)) renderHome();
+  } catch {}
 }
 
 function remaining(iso) {
@@ -753,41 +835,116 @@ async function adminGame(shell, gameId) {
   };
 }
 
+const inviteText = (i) => `${i.name ? i.name.split(' ')[0] + ', you' : 'You'}'re invited to play with Midwest FC ⚽ Join with your personal link: ${location.origin}/#/join/${i.token}\n\nIt only works for you, once, until ${dayOf(i.expires_at)}.`;
+
+// "Sam Rivera (312) 555-0142" → name and number, in either order.
+function readInvite(line) {
+  line = line.replace(/[\u2010-\u2015\u2212]/g, '-').replace(/[\u00a0\u2000-\u200f\u202a-\u202f\u2060-\u206f\ufeff]/g, ' ').trim();
+  const m = /\+?\(?\d[\d\s().-]{6,}\d/.exec(line);
+  if (!m) return { name: null, phone: line };
+  const name = (line.slice(0, m.index) + ' ' + line.slice(m.index + m[0].length)).replace(/[,;:\t]+/g, ' ').replace(/^[\s-]+|[\s-]+$/g, '').replace(/\s+/g, ' ');
+  return { name: name || null, phone: m[0] };
+}
+
 async function adminMembers(shell) {
   const d = await rpc('admin_members');
   const cats = d.categories;
   const catName = Object.fromEntries(cats.map((c) => [c.id, c.name]));
   const catBadge = Object.fromEntries(cats.map((c) => [c.id, c.badge]));
-  const requests = [];
-  d.people.forEach((p) => Object.entries(p.memberships).forEach(([cid, m]) => { if (m.status === 'pending' && catName[cid]) requests.push({ p, cid, at: m.requested_at }); }));
+  const requests = [];   // one per person, with every group they are waiting for
+  d.people.forEach((p) => {
+    const waiting = cats.map((c) => c.id).filter((cid) => (p.memberships[cid] || {}).status === 'pending');
+    if (waiting.length) requests.push({ p, cids: waiting, at: p.memberships[waiting[0]].requested_at });
+  });
   requests.sort((a, b) => new Date(a.at) - new Date(b.at));
   const approvedBadges = (p) => badgeHtml(cats.filter((c) => (p.memberships[c.id] || {}).status === 'approved').map((c) => c.badge));
   app.innerHTML = shell(`
     <section class="card"><h2>Requests (${requests.length})</h2>
       ${requests.length ? requests.map((r) => `<div class="row-item">
-        <div class="who"><b>${esc(r.p.name || '(no name yet)')}</b><span>${esc(r.p.email)}${r.p.phone ? ' · ' + esc(r.p.phone) : ''}</span>
-          <span>Wants to join <b>${esc(catName[r.cid])}</b> · ${esc(dayOf(r.at))}</span></div>
-        <button class="mini ok" data-mem="${r.p.id}" data-cat="${r.cid}" data-st="approved">Approve</button>
-        <button class="mini bad" data-mem="${r.p.id}" data-cat="${r.cid}" data-st="declined">Decline</button></div>`).join('')
+        <div class="who"><b>${esc(r.p.name || '(no name yet)')}</b>
+          ${r.p.phone ? `<a class="phone" href="tel:${esc(r.p.phone)}">${esc(showPhone(r.p.phone))}</a>` : ''}
+          <span class="wrap">${!r.p.invited ? 'Joined before invitations' : r.p.invited.phone === r.p.phone
+            ? `<span class="tag">✓ Invited number</span>${r.p.invited.name ? ` as <b>${esc(r.p.invited.name)}</b>` : ''}`
+            : `<span class="tag bad">Different number</span> You invited <b>${esc(showPhone(r.p.invited.phone))}</b>${r.p.invited.name ? ` as <b>${esc(r.p.invited.name)}</b>` : ''}`}</span>
+          <span>${esc(r.p.email)}</span>
+          <span class="wrap">Wants to join <b>${r.cids.map((c) => esc(catName[c])).join(' and ')}</b> · ${esc(dayOf(r.at))}</span></div>
+        <div class="stack-mini"><button class="mini ok" data-mem="${r.p.id}" data-cats="${r.cids.map(esc).join(' ')}" data-st="approved">Approve</button>
+        <button class="mini bad" data-mem="${r.p.id}" data-cats="${r.cids.map(esc).join(' ')}" data-st="declined">Decline</button></div></div>`).join('')
         : '<p class="muted">No requests waiting.</p>'}
+      ${requests.length ? '<p class="muted small">Not sure who it is? Tap the number to call them before you approve.</p>' : ''}
     </section>
+    <form class="card" id="invite"><h2>Invite players</h2>
+      <p class="muted small" style="margin-top:0">One mobile number per line. Add a name if you like. Each gets a personal link that you send from your own phone.</p>
+      <textarea id="nums" rows="3" required aria-label="Mobile numbers, one per line" placeholder="Sam Rivera (312) 555-0142&#10;312-555-0143"></textarea>
+      <div class="inline-checks">${cats.map((c, i) => `<label class="check"><input type="checkbox" name="cat" value="${esc(c.id)}" ${i === 0 ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>
+      <button class="btn dark" type="submit">Make the links</button>
+      <div class="err" role="alert"></div>
+    </form>
+    ${d.invites.length ? `<section class="card" id="invites"><h2>Invited, not joined yet (${d.invites.length})</h2>
+      ${d.invites.map((i) => `<div class="invite"><div class="row-item"><div class="who"><b>${esc(i.name || showPhone(i.phone))}
+          ${i.state !== 'ok' ? `<span class="tag bad">${i.state === 'expired' ? 'Expired' : 'Locked'}</span>` : i.sent_at ? '<span class="tag">Sent</span>' : '<span class="tag warn">Not sent</span>'}</b>
+          <span>${i.name ? esc(showPhone(i.phone)) + ' · ' : ''}${i.categories.map((c) => esc(catName[c] || c)).join(', ')} · ${i.state === 'ok' ? `until ${esc(dayOf(i.expires_at))}` : 'link no longer works'}</span></div>
+          <button class="mini bad" data-uninvite="${i.id}" aria-label="Cancel this invitation">✕</button></div>
+        <div class="send-row">${i.state === 'ok' ? `<a class="mini" data-sent="${i.id}" target="_blank" rel="noopener" href="https://wa.me/${esc(i.phone.slice(1))}?text=${esc(encodeURIComponent(inviteText(i)))}">WhatsApp</a>
+          <a class="mini" data-sent="${i.id}" href="sms:${esc(i.phone)}?&amp;body=${esc(encodeURIComponent(inviteText(i)))}">Text</a>
+          <button class="mini" data-copy="${i.id}">Copy</button>` : `<button class="mini" data-renew="${i.id}">Make a new link</button>`}</div></div>`).join('')}
+    </section>` : ''}
     <section class="card"><h2>Everyone (${d.people.length})</h2>
       <div class="filters">${['all', ...cats.map((c) => c.id)].map((f) => `<button class="chip ${f === 'all' ? 'on' : ''}" data-filter="${f}">${f === 'all' ? 'All' : esc(catName[f])}</button>`).join('')}</div>
-      <input type="text" id="q" placeholder="Search name or email" style="margin:8px 0">
-      <div id="pl">${d.people.map((p) => `<div class="person" data-q="${esc(((p.name || '') + ' ' + p.email).toLowerCase())}"
+      <input type="text" id="q" placeholder="Search name, number or email" style="margin:8px 0">
+      <div id="pl">${d.people.map((p) => `<div class="person" data-q="${esc(`${p.name || ''} ${(p.invited || {}).name || ''} ${p.email} ${p.phone || ''} ${showPhone(p.phone)}`.toLowerCase())}"
           data-cats="${cats.filter((c) => (p.memberships[c.id] || {}).status === 'approved').map((c) => c.id).join(' ')}">
         <div class="row-item"><div class="who"><b>${esc(p.name || '(no name yet)')} ${approvedBadges(p)}${p.is_admin ? ' <span class="tag">Organizer</span>' : ''}${p.blocked ? ' <span class="tag bad">Blocked</span>' : ''}</b>
-          <span>${esc(p.email)}${p.phone ? ' · ' + esc(p.phone) : ''} · ${p.games_played} game(s)</span></div>
+          <span>${p.phone ? esc(showPhone(p.phone)) + ' · ' : ''}${esc(p.email)} · ${p.games_played} game(s)</span>
+          ${p.invited && p.invited.name && p.invited.name !== p.name ? `<span>Invited as <b class="inline">${esc(p.invited.name)}</b></span>` : ''}</div>
           <button class="mini" data-more="${p.id}">Manage</button></div>
       </div>`).join('')}</div>
     </section>`);
 
   app.querySelectorAll('[data-mem]').forEach((el) => {
     el.onclick = async () => {
-      try { await rpc('admin_set_membership', { p_user: el.dataset.mem, p_category: el.dataset.cat, p_status: el.dataset.st }); kick();
-        toast(el.dataset.st === 'approved' ? 'Approved ✓ — they\'ve been emailed' : 'Declined'); S.home = await rpc('get_home'); adminMembers(shell); } catch (e) { toast(e.message); }
+      el.disabled = true;
+      try { for (const c of el.dataset.cats.split(' ')) await rpc('admin_set_membership', { p_user: el.dataset.mem, p_category: c, p_status: el.dataset.st }); kick();
+        toast(el.dataset.st === 'approved' ? 'Approved ✓ — they\'ve been emailed' : 'Declined'); S.home = await rpc('get_home'); adminMembers(shell); } catch (e) { el.disabled = false; toast(e.message); }
     };
   });
+  const byId = (id) => d.invites.find((i) => String(i.id) === id);
+  const inviteForm = document.getElementById('invite');
+  inviteForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const err = inviteForm.querySelector('.err'), box = inviteForm.nums, b = inviteForm.querySelector('button');
+    const groups = [...inviteForm.querySelectorAll('input[name=cat]:checked')].map((x) => x.value);
+    if (!groups.length) { err.textContent = 'Choose at least one game group.'; return; }
+    b.disabled = true; err.textContent = '';
+    const problems = [], left = [];
+    let made = 0;
+    for (const line of box.value.split('\n').map((l) => l.trim()).filter(Boolean)) {
+      const { name, phone } = readInvite(line);
+      try { await rpc('admin_invite', { p_phone: phone, p_name: name, p_categories: groups }); made++; }
+      catch (x) { problems.push(`${line}: ${x.message}`); left.push(line); }
+    }
+    if (made) { toast(`${made} link${made === 1 ? '' : 's'} ready to send`); await adminMembers(shell); }
+    const f = document.getElementById('invite');
+    if (!f) return;
+    f.nums.value = left.join('\n'); f.querySelector('button').disabled = false; f.querySelector('.err').textContent = problems.join(' · ');
+    if (made) document.getElementById('invites')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const sent = (id) => rpc('admin_invite_sent', { p_invite: Number(id) }).then(() => { const t = app.querySelector(`[data-uninvite="${id}"]`)?.closest('.row-item').querySelector('.tag'); if (t) { t.className = 'tag'; t.textContent = 'Sent'; } }).catch(() => {});
+  app.querySelectorAll('[data-sent]').forEach((el) => { el.addEventListener('click', () => sent(el.dataset.sent)); });
+  app.querySelectorAll('[data-copy]').forEach((el) => { el.onclick = async () => {
+    try { await navigator.clipboard.writeText(inviteText(byId(el.dataset.copy))); toast('Copied. Paste it in a message to this person only.'); sent(el.dataset.copy); }
+    catch { toast('Couldn\'t copy. Use WhatsApp or Text instead.'); }
+  }; });
+  app.querySelectorAll('[data-renew]').forEach((el) => { el.onclick = async () => {
+    const i = byId(el.dataset.renew);
+    try { await rpc('admin_invite', { p_phone: i.phone, p_name: i.name, p_categories: i.categories }); toast('New link ready to send'); adminMembers(shell); } catch (e) { toast(e.message, 5000); }
+  }; });
+  app.querySelectorAll('[data-uninvite]').forEach((el) => { el.onclick = async () => {
+    const i = byId(el.dataset.uninvite);
+    if (!await modal({ title: 'Cancel this invitation?', text: `The link for ${esc(i.name || showPhone(i.phone))} will stop working.`,
+      buttons: [{ label: 'Cancel invitation', cls: 'danger', value: true }, { label: 'Keep it', cls: 'secondary', value: false }] })) return;
+    try { await rpc('admin_invite_cancel', { p_invite: i.id }); toast('Invitation cancelled'); adminMembers(shell); } catch (e) { toast(e.message, 5000); }
+  }; });
   const filterAndSearch = () => {
     const q = document.getElementById('q').value.toLowerCase();
     const f = app.querySelector('.chip.on').dataset.filter;
@@ -809,12 +966,18 @@ async function adminMembers(shell) {
       });
       if (!isMe) buttons.push({ label: p.is_admin ? 'Remove as organizer' : 'Make organizer', cls: 'secondary', value: ['org', !p.is_admin] });
       if (!isMe && !p.is_admin) buttons.push({ label: p.blocked ? 'Unblock' : 'Block', cls: p.blocked ? 'secondary' : 'danger', value: ['block', !p.blocked] });
+      buttons.push({ label: 'Change mobile number', cls: 'secondary', value: ['phone'] });
       buttons.push({ label: 'Close', cls: 'secondary', value: null });
       const statusLine = cats.map((c) => `${esc(c.name)}: <b>${esc((p.memberships[c.id] || {}).status || 'not a member')}</b>`).join('<br>');
-      const choice = await modal({ title: p.name || p.email, text: `${esc(p.email)}<br>${statusLine}`, buttons });
+      const choice = await modal({ title: p.name || p.email, text: `${esc(p.email)}${p.phone ? '<br>' + esc(showPhone(p.phone)) : ''}${p.invited && p.invited.name ? `<br>Invited as <b>${esc(p.invited.name)}</b>` : ''}<br>${statusLine}`, buttons });
       if (!choice) return;
       try {
-        if (choice[0] === 'org') await rpc('admin_set_organizer', { p_user: p.id, p_on: choice[1] });
+        if (choice[0] === 'phone') {
+          const f = await modal({ title: `New number for ${p.name || p.email}`, html: '<form class="stack-form"><label for="np">Mobile number</label><input id="np" name="phone" type="tel" placeholder="(555) 123-4567"></form>',
+            buttons: [{ label: 'Save', cls: 'dark', value: true }, { label: 'Cancel', cls: 'secondary', value: false }] });
+          if (!f || !f.phone) return;
+          await rpc('admin_set_phone', { p_user: p.id, p_phone: f.phone });
+        } else if (choice[0] === 'org') await rpc('admin_set_organizer', { p_user: p.id, p_on: choice[1] });
         else if (choice[0] === 'block') await rpc('admin_block', { p_user: p.id, p_blocked: choice[1] });
         else await rpc('admin_set_membership', { p_user: p.id, p_category: choice[1], p_status: choice[0] });
         kick(); toast('Updated'); S.home = await rpc('get_home'); adminMembers(shell);

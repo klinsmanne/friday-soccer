@@ -12,9 +12,9 @@ set client_min_messages = notice;
 
 -- 24 people. Player 1 is the organizer.
 select pg_temp.at('2026-10-09 15:00 America/Chicago');
-insert into auth.users (id, email)
+insert into auth.users (id, email, raw_user_meta_data)
 select ('00000000-0000-0000-0000-' || lpad(i::text, 12, '0'))::uuid,
-       case when i = 1 then 'organizer@example.com' else 'player' || i || '@example.com' end
+       case when i = 1 then 'organizer@example.com' else 'player' || i || '@example.com' end, auth.test_invited()
 from generate_series(1, 24) i;
 select pg_temp.check((select is_admin from profiles where email = 'organizer@example.com')
                      and (select count(*) = 1 from profiles where is_admin), 'organizer recognized by email');
@@ -38,28 +38,40 @@ select pg_temp.check((select opens_at = '2026-12-21 14:00 America/Chicago' from 
 select pg_temp.check((select kickoff_at = '2026-11-06 22:00 America/Chicago' from games where id = pg_temp.fri('2026-11-06')), 'time stays 10 PM across the daylight-saving change');
 select pg_temp.check((admin_add_games('friday', '2026-10-16', '2026-10-16', null)->>'added')::int = 0, 'adding the same game twice does nothing');
 
--- 2. Membership: request → organizer approves
+-- 2. Membership: invited by the organizer; asking for another group still needs approval
 select pg_temp.as_user(2);
-do $$ begin perform save_profile('Player 2', null, true, null); raise exception 'FAILED: no group chosen';
-exception when others then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok - must choose a game group'; end $$;
-select save_profile('Player ' || i, null, true, array['friday']) from generate_series(2, 22) i where pg_temp.as_user(i) is not null;
-select pg_temp.as_user(23); select save_profile('Player 23', null, true, array['wednesday']);
-select pg_temp.as_user(24); select save_profile('Player 24', null, true, array['friday','wednesday']);
-select pg_temp.check((select count(*) = 24 from memberships where status = 'pending'), '24 pending requests (one person asked for both)');
-select pg_temp.check((select count(*) = 24 from outbox where kind = 'membership_request'), 'organizer told about each request');
-select pg_temp.as_user(2);
-select pg_temp.check(jsonb_array_length(get_home()->'sections') = 0, 'pending member sees no games or names');
-select pg_temp.check((get_home()->'memberships'->0->>'status') = 'pending', 'pending member sees their request status');
-do $$ begin perform admin_set_membership(pg_temp.u(3), 'friday', 'approved'); raise exception 'FAILED: player approved someone';
+do $$ begin perform save_profile('Player 2', null, true, array['friday']); raise exception 'FAILED: joined without an invitation';
+exception when others then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok - nobody joins without an invitation'; end $$;
+create or replace function pg_temp.join_club(i int, cats text[]) returns void language plpgsql as $$
+declare tok text; ph text := '312555' || lpad(i::text, 4, '0');
+begin
+  perform pg_temp.as_user(1);
+  tok := admin_invite(ph, null, cats)->>'token';
+  perform pg_temp.as_user(i);
+  if redeem_invite(ph, tok)->>'ok' is distinct from 'true' then raise exception 'FAILED: player % could not join', i; end if;
+  perform save_profile('Player ' || i, ph, true, null);
+end $$;
+select pg_temp.as_user(22);
+select pg_temp.check(jsonb_array_length(get_home()->'sections') = 0, 'someone who was not invited sees no games or names');
+select pg_temp.join_club(i, array['friday']) from generate_series(2, 22) i;
+select pg_temp.join_club(23, array['wednesday']);
+select pg_temp.join_club(24, array['friday']);
+select pg_temp.check((select count(*) = 23 from memberships where status = 'pending'), 'invited people wait for the organizer');
+select pg_temp.as_user(1); select admin_set_membership(user_id, category_id, case when user_id = pg_temp.u(22) then 'declined' else 'approved' end) from memberships;
+select pg_temp.check((select count(*) = 23 from outbox where kind = 'invite_used'), 'organizer told about each person who joins');
+select pg_temp.as_user(24); select request_membership('wednesday');
+select pg_temp.as_user(3);  select request_membership('wednesday');
+select pg_temp.check((select count(*) = 2 from memberships where status = 'pending'), 'members can ask to join the other group');
+select pg_temp.check((select count(*) = 2 from outbox where kind = 'membership_request'), 'organizer told about each request');
+select pg_temp.check((get_home()->'memberships'->1->>'status') = 'pending', 'a member sees their request status');
+select pg_temp.check(jsonb_array_length(get_home()->'sections') = 1, 'a pending group shows no games or names');
+do $$ begin perform admin_set_membership(pg_temp.u(3), 'wednesday', 'approved'); raise exception 'FAILED: player approved someone';
 exception when others then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok - players cannot approve members'; end $$;
 select pg_temp.as_user(1);
-select admin_set_membership(pg_temp.u(i), 'friday', 'approved') from generate_series(2, 21) i;
-select admin_set_membership(pg_temp.u(23), 'wednesday', 'approved');
-select admin_set_membership(pg_temp.u(24), 'friday', 'approved');
 select admin_set_membership(pg_temp.u(24), 'wednesday', 'approved');
-select admin_set_membership(pg_temp.u(22), 'friday', 'declined');
+select admin_set_membership(pg_temp.u(3), 'wednesday', 'declined');
 select pg_temp.check((select count(*) = 23 from outbox where kind = 'membership_approved'), 'approved people are told');
-select pg_temp.check((select count(*) = 1 from outbox where kind = 'membership_declined'), 'declined person is told');
+select pg_temp.check((select count(*) = 2 from outbox where kind = 'membership_declined'), 'declined people are told');
 select pg_temp.check(badges_of(pg_temp.u(24)) = '["FRI", "WED"]'::jsonb, 'member of both shows FRI and WED badges');
 select pg_temp.as_user(2);
 select pg_temp.check((get_home()->'sections'->0->>'category') = 'Friday Games', 'approved member sees Friday Games');

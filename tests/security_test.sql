@@ -9,7 +9,7 @@ create function pg_temp.as_user(i int, claims text default '') returns void lang
 create function pg_temp.refused(q text, what text) returns void language plpgsql as
   $$ begin begin execute q; exception when others then raise notice 'ok - % (%)', what, sqlerrm; return; end; raise exception 'FAILED: %', what; end $$;
 select set_config('test.now', '2026-10-13 15:00 America/Chicago', false);
-insert into auth.users (id, email) select pg_temp.u(i), case when i = 1 then 'organizer@example.com' else 'p' || i || '@example.com' end from generate_series(1, 5) i;
+insert into auth.users (id, email, raw_user_meta_data) select pg_temp.u(i), case when i = 1 then 'organizer@example.com' else 'p' || i || '@example.com' end, auth.test_invited() from generate_series(1, 5) i;
 update profiles set full_name = 'P', waiver_accepted_at = now();
 insert into memberships (user_id, category_id, status) select id, 'friday', 'approved' from profiles where id <> pg_temp.u(5);
 create temp table t as select (make_game('friday', '2026-10-16')).id as g;
@@ -19,11 +19,11 @@ select pg_temp.check(not exists (select 1 from pg_class c join pg_namespace n on
   where n.nspname = 'public' and c.relkind = 'r' and has_table_privilege(r, c.oid, 'select,insert,update,delete')), 'visitors and players cannot touch any table');
 select pg_temp.check(not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
   where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity), 'row level security is on for every table');
-select pg_temp.check((select array_agg(p.proname::text) from pg_proc p where p.pronamespace = 'public'::regnamespace
-  and p.proname <> 'clock' and has_function_privilege('anon', p.oid, 'execute')) = array['public_config'], 'visitors can call only public_config');
+select pg_temp.check((select array_agg(p.proname::text order by p.proname::text) from pg_proc p where p.pronamespace = 'public'::regnamespace
+  and p.proname <> 'clock' and has_function_privilege('anon', p.oid, 'execute')) = array['invite_status','public_config'], 'visitors can call only public_config and invite_status');
 select pg_temp.check(not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname <> 'clock'
   and has_function_privilege('authenticated', p.oid, 'execute') and p.proname not like 'admin\_%'
-  and p.proname not in ('get_home','my_history','save_profile','request_membership','drop_out','save_push','remove_push','public_config','motm_vote','motm_history')),
+  and p.proname not in ('get_home','my_history','save_profile','request_membership','redeem_invite','invite_status','drop_out','save_push','remove_push','public_config','motm_vote','motm_history')),
   'players can call only the player and organizer functions');
 select pg_temp.check(not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'admin\_%'
   and p.prosrc not like '%require_admin()%'), 'every organizer function checks for an organizer');

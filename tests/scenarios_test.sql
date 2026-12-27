@@ -23,7 +23,7 @@ create function pg_temp.done(p_kind text, p_result text) returns void language s
 set client_min_messages = notice;
 
 select pg_temp.at('2026-10-12 14:05');
-insert into auth.users (id, email) select pg_temp.u(i), case when i = 1 then 'organizer@example.com' else 'p' || i || '@example.com' end from generate_series(1, 12) i;
+insert into auth.users (id, email, raw_user_meta_data) select pg_temp.u(i), case when i = 1 then 'organizer@example.com' else 'p' || i || '@example.com' end, auth.test_invited() from generate_series(1, 12) i;
 update profiles set full_name = 'Player ' || right(id::text, 2), waiver_accepted_at = now(), is_admin = (email = 'organizer@example.com');
 insert into memberships (user_id, category_id, status) select id, 'friday', 'approved' from profiles where not is_admin;
 update categories set max_players = 4 where id = 'friday';

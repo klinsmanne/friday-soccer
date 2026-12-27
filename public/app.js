@@ -820,8 +820,15 @@ function renderIdeas() {
 
 // Organizers see what everyone sent, below the same box.
 async function ideaList() {
-  const here = location.hash, list = await rpc('admin_ideas'), el = document.getElementById('ideas');
+  const here = location.hash;
+  const { list, error } = await rpc('admin_ideas').then((x) => ({ list: x }), (e) => ({ error: e.message }));
+  const el = document.getElementById('ideas');
   if (movedOn(here) || !el) return;
+  if (error) {        // only the list failed: keep the box and what they typed
+    el.innerHTML = `<div class="card center"><p>${esc(error)}</p><button class="btn secondary" id="retry">Try again</button></div>`;
+    document.getElementById('retry').onclick = ideaList;
+    return;
+  }
   el.innerHTML = `<section class="card"><h2 tabindex="-1">Ideas from players (${list.length})</h2>
     ${list.length ? `${list.map((x) => `<div class="row-item"><div class="who"><p class="idea">${esc(x.text)}</p><span>${esc(x.name || 'Player')} · ${esc(dayOf(x.at))}</span></div>
       <button class="mini bad" data-idea="${x.id}" aria-label="Delete idea: ${esc(x.text.slice(0, 60))}">Delete</button></div>`).join('')}

@@ -226,7 +226,9 @@ try {
   assert.equal(await player.inputValue('#it'), ''); assert.equal(await player.locator('text=Ideas from players').count(), 0);
   ok('a player sends an idea, and bad signal doesn’t lose what they typed');
   await boss.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  await goto(boss, '#/ideas'); await see(boss, 'Show the weather for Friday'); await screen(boss, 'ideas-organizer');
+  await boss.route('**/rpc/admin_ideas', (r) => r.abort('internetdisconnected'));
+  await goto(boss, '#/ideas'); await see(boss, "Couldn't connect"); await boss.locator('#it').waitFor();
+  await boss.unroute('**/rpc/admin_ideas'); await boss.click('#retry'); await see(boss, 'Show the weather for Friday'); await screen(boss, 'ideas-organizer');
   await boss.click('#copy-ideas'); await see(boss, 'Copied');
   const copied = await boss.evaluate(() => navigator.clipboard.readText());
   assert.ok(copied.includes('- Player 1: "Show the weather for Friday"') && !copied.includes('Sam'));

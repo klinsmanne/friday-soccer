@@ -36,7 +36,7 @@ export async function stripe(env, method, path, params, idempotencyKey) {
 }
 
 export function stripeMode(env) {
-  return String(env.STRIPE_SECRET_KEY || '').startsWith('sk_live') ? 'live' : 'test';
+  return /^(sk|rk)_live/.test(String(env.STRIPE_SECRET_KEY || '').trim()) ? 'live' : 'test';
 }
 
 function hex(buf) {

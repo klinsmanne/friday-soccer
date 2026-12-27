@@ -1,6 +1,7 @@
 // The work that runs every minute: game rules, Stripe follow-ups, notifications.
 import { rpc } from './supa.js';
 import { stripe, stripeMode, StripeError } from './stripe.js';
+import { recordPaidSession } from './payments.js';
 import { generateVapidKeys, sendPing } from './push.js';
 import { sendEmails } from './mail.js';
 
@@ -55,14 +56,22 @@ export async function ensureSetup(env) {
 }
 
 async function doTask(env, t) {
-  const idem = `task-${t.id}`;
+  // Stripe replays the first answer for a key, even a failure, so each retry needs a new key.
+  // Repeating is safe: we look at the payment first, and Stripe refuses a second full refund.
+  const idem = `task-${t.id}-${t.attempts || 0}`;
   if (t.kind === 'expire_session') {
     if (!t.session_id) return { result: 'expired' };
     try {
       await stripe(env, 'POST', `/checkout/sessions/${t.session_id}/expire`, null, idem);
     } catch (e) {
-      // Already expired or already paid: nothing left to close.
-      if (!(e instanceof StripeError) || e.status >= 500) throw e;
+      if (!(e instanceof StripeError) || e.status >= 500 || e.status === 429) throw e;
+      // Can't be closed: it expired already, or it was paid and we never heard. Record a payment we missed,
+      // so the player gets their spot or their money back.
+      try {
+        await recordPaidSession(env, await stripe(env, 'GET', `/checkout/sessions/${t.session_id}`));
+      } catch (e2) {
+        if (e2.status !== 404) throw e2;   // 404: a page from Stripe's test mode, after switching to live
+      }
     }
     return { result: 'expired' };
   }
@@ -76,8 +85,13 @@ async function doTask(env, t) {
       return { result: 'released', amount: pi.amount, ref: pi.id };
     }
     if (pi.status === 'succeeded') {
-      const refund = await stripe(env, 'POST', '/refunds', { payment_intent: pi.id, reason: 'requested_by_customer' }, idem);
-      return { result: 'refunded', amount: refund.amount, ref: refund.id };
+      try {
+        const refund = await stripe(env, 'POST', '/refunds', { payment_intent: pi.id, reason: 'requested_by_customer' }, idem);
+        return { result: 'refunded', amount: refund.amount, ref: refund.id };
+      } catch (e) {
+        if (e.code === 'charge_already_refunded') return { result: 'refunded', amount: pi.amount, ref: pi.id };
+        throw e;
+      }
     }
     if (pi.status === 'canceled') return { result: 'released', amount: pi.amount, ref: pi.id };
     throw new Error(`Payment is in state "${pi.status}", can't refund yet`);
@@ -123,16 +137,15 @@ export async function processOutbox(env, connectFn, { limit = 20, maxPushes = 12
   // Push (best effort)
   const dead = [];
   let pushes = 0;
-  const pushedOk = new Set();
   if (items.some((it) => it.subs.length)) {
     const v = await getVapid(env);
     for (const it of items) {
+      if (it.attempts > 1) continue;   // only the email is being retried; the phone was already pinged
       for (const s of it.subs) {
         if (pushes >= maxPushes) break;
         pushes++;
         const r = await sendPing(s.endpoint, v.publicKey, v.privateJwk, `mailto:${env.GMAIL_USER || 'admin@example.com'}`);
         if (r === 'gone') dead.push(s.endpoint);
-        if (r === 'sent') pushedOk.add(it.id);
       }
     }
   }
@@ -151,8 +164,12 @@ export async function processOutbox(env, connectFn, { limit = 20, maxPushes = 12
 export async function runTick(env, connectFn) {
   const log = {};
   try { await ensureSetup(env); } catch (e) { log.setup_error = String(e.message || e); }
-  log.db = await rpc(env, 'tick_db', {});
-  log.tasks = await processTasks(env);
-  log.messages = await processOutbox(env, connectFn);
+  // One part failing must not hold up the others (e.g. refunds still go out if a game rule fails).
+  try { log.db = await rpc(env, 'tick_db', {}); } catch (e) { log.db_error = String(e.message || e); }
+  try { log.tasks = await processTasks(env); } catch (e) { log.tasks_error = String(e.message || e); }
+  // Cloudflare's free plan allows 50 outside requests per run, and each payment task uses up to 5.
+  try {
+    log.messages = await processOutbox(env, connectFn, { maxPushes: Math.max(4, 32 - 5 * (log.tasks || 0)) });
+  } catch (e) { log.messages_error = String(e.message || e); }
   return log;
 }

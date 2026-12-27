@@ -23,11 +23,24 @@ export async function vapidAuthHeader(endpoint, publicKey, privateJwk, subject, 
   return `vapid t=${header}.${claims}.${b64url(sig)}, k=${publicKey}`;
 }
 
+// The real browser push services. Anything else saved as a "device" is never contacted.
+const PUSH_HOSTS = /^(fcm\.googleapis\.com|jmt17\.google\.com|([a-z0-9-]+\.)*(push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com))$/;
+
+export function isPushEndpoint(endpoint) {
+  try {
+    const u = new URL(endpoint);
+    return u.protocol === 'https:' && !u.port && !u.username && !u.password && PUSH_HOSTS.test(u.hostname);
+  } catch { return false; }
+}
+
 // Returns 'sent', 'gone' (subscription no longer valid) or 'failed'.
 export async function sendPing(endpoint, publicKey, privateJwk, subject) {
+  if (!isPushEndpoint(endpoint)) return 'gone';
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(5000),   // one slow service must not hold up everyone's messages
       headers: {
         TTL: '86400',
         Urgency: 'high',

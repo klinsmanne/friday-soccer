@@ -78,6 +78,7 @@ export async function sendEmails(env, connectFn, messages) {
     await send(b64utf8(pass)); await expect([235], 'Gmail login (check the app password)');
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i];
+      if (!/^[^\s<>]+@[^\s<>]+$/.test(m.to || '')) { results[i] = { ok: false, error: 'invalid address' }; continue; }
       await send(`MAIL FROM:<${user}>`); await expect([250], 'MAIL FROM');
       await send(`RCPT TO:<${m.to}>`);
       const rcpt = await next();

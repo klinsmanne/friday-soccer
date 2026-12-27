@@ -24,6 +24,9 @@ create table if not exists public.settings (
   reminder_time       time not null default '09:00',
   updated_at          timestamptz not null default now()
 );
+-- When the every-minute job last ran, and what went wrong if a game couldn't be processed.
+alter table public.settings add column if not exists last_tick_at timestamptz;
+alter table public.settings add column if not exists last_tick_error text;
 insert into public.settings (id) values (1) on conflict (id) do nothing;
 
 -- Game categories (Friday Games, Wednesday Games, …) with the defaults new games use.
@@ -158,6 +161,8 @@ create table if not exists public.stripe_tasks (
   created_at       timestamptz not null default now(),
   done_at          timestamptz
 );
+-- Set when the task is about a specific payment rather than the one stored on the sign-up.
+alter table public.stripe_tasks add column if not exists payment_intent_id text;
 create index if not exists stripe_tasks_pending on public.stripe_tasks (status, id);
 
 create table if not exists public.outbox (
@@ -398,8 +403,11 @@ begin
   select * into g from games where id = p_game;
   if game_phase(g) <> 'open' then return; end if;
   while active_count(p_game) < g.max_players loop
-    select * into nxt from registrations
+    -- Skip anyone who can no longer sign up, so the spot isn't tied up by an offer they can't take.
+    select * into nxt from registrations w
       where game_id = p_game and status = 'waitlisted'
+        and is_member(w.user_id, g.category_id)
+        and not exists (select 1 from profiles b where b.id = w.user_id and b.blocked)
       order by sort_at, id limit 1;
     exit when not found;
     update registrations
@@ -410,9 +418,29 @@ begin
      returning * into nxt;
     perform notify(nxt.user_id, 'spot_offered',
       'A spot opened up for you! ⚽',
-      'A spot opened up in ' || cat_name(g.category_id) || ' on ' || fmt_day(g.kickoff_at) || '. Pay ' || fmt_money(g.price_cents) ||
+      'A spot opened up in ' || cat_name(g.category_id) || ' on ' || fmt_day(g.kickoff_at) || '. ' ||
+      case when g.price_cents = 0 then 'Open the app and take it' else 'Pay ' || fmt_money(g.price_cents) end ||
       ' by ' || fmt_time(nxt.offer_expires_at) || ' (' || fmt_day(nxt.offer_expires_at) ||
       ') to claim it, or it goes to the next person. (The clock pauses 10 PM – 9 AM.)');
+  end loop;
+end $$;
+
+-- Someone was blocked, or removed from a group: take them off waitlists and free any spot they haven't paid for.
+-- Paid spots stay, because the organizer decides about the refund when removing them from a game.
+create or replace function public.release_unpaid(p_user uuid, p_category text default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare gid bigint; r registrations;
+begin
+  for gid in select id from games
+              where ends_at > now() and cancelled_at is null and (p_category is null or category_id = p_category)
+              order by kickoff_at loop
+    perform 1 from games where id = gid for update;
+    for r in select * from registrations where game_id = gid and user_id = p_user and pay_state = 'none'
+               and status in ('holding','waitlisted','offered') for update loop
+      update registrations set status = 'removed', ended_at = now() where id = r.id;
+      perform close_session(r);
+      perform promote(gid);
+    end loop;
   end loop;
 end $$;
 
@@ -467,11 +495,23 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created after insert on auth.users
   for each row execute function public.handle_new_user();
 
+-- The app only signs people in with an emailed code. Sessions made any other way (a password, or an
+-- anonymous account) haven't proven they own the email address, so they are refused.
+create or replace function public.session_ok() returns boolean
+language plpgsql stable set search_path = public as $$
+declare c jsonb := nullif(current_setting('request.jwt.claims', true), '')::jsonb;
+begin
+  if c is null then return true; end if;
+  if coalesce(c->>'is_anonymous', 'false') = 'true' then return false; end if;
+  return not (jsonb_typeof(c->'amr') = 'array' and jsonb_path_exists(c->'amr', '$[*] ? (@.method == "password" || @ == "password")'));
+end $$;
+
 create or replace function public.me() returns public.profiles
 language plpgsql security definer set search_path = public as $$
 declare p profiles; uid uuid := auth.uid(); em text;
 begin
   if uid is null then raise exception 'Please sign in again.'; end if;
+  if not session_ok() then raise exception 'Please sign in again with the code we email you.'; end if;
   select * into p from profiles where id = uid;
   if not found then
     select email into em from auth.users where id = uid;
@@ -487,7 +527,7 @@ create or replace function public.require_admin() returns public.profiles
 language plpgsql security definer set search_path = public as $$
 declare p profiles := me();
 begin
-  if not p.is_admin then raise exception 'Only the organizer can do that.'; end if;
+  if not p.is_admin or p.blocked then raise exception 'Only the organizer can do that.'; end if;
   return p;
 end $$;
 
@@ -511,6 +551,7 @@ create or replace function public.request_membership(p_category text) returns js
 language plpgsql security definer set search_path = public as $$
 declare p profiles := me(); c categories; m memberships;
 begin
+  if p.blocked then raise exception 'Your account can''t join right now. Please contact the organizer.'; end if;
   select * into c from categories where id = p_category and active;
   if not found then raise exception 'That game group isn''t available.'; end if;
   select * into m from memberships where user_id = p.id and category_id = p_category;
@@ -738,6 +779,12 @@ begin
     return jsonb_build_object('action', 'none', 'status', r.status);
   end if;
 
+  -- Signing up and dropping out over and over sends an email each time, so there is a limit.
+  if (select count(*) from registrations where game_id = g.id and user_id = p_user
+        and created_at > now() - interval '1 hour') >= 6 then
+    return jsonb_build_object('error', 'You''ve signed up and dropped out several times. Please wait an hour and try again.');
+  end if;
+
   perform promote(g.id);
   if active_count(g.id) < g.max_players then
     insert into registrations (game_id, user_id, status, hold_expires_at)
@@ -755,6 +802,13 @@ end $$;
 create or replace function public.attach_checkout(p_reg bigint, p_session text, p_url text) returns boolean
 language plpgsql security definer set search_path = public as $$
 begin
+  -- One at a time (same order as everywhere else: game, then sign-up), so two devices can't trip over each other.
+  perform 1 from games where id = (select game_id from registrations where id = p_reg) for update;
+  perform 1 from registrations where id = p_reg for update;
+  -- A newer payment page replaces the old one; close the old one so nobody can pay on both.
+  insert into stripe_tasks (registration_id, kind, reason, session_id)
+  select id, 'expire_session', 'replaced by a newer payment page', checkout_session_id from registrations
+   where id = p_reg and status in ('holding','offered') and pay_state = 'none' and checkout_session_id <> p_session;
   update registrations set checkout_session_id = p_session, checkout_url = p_url
    where id = p_reg and status in ('holding','offered') and pay_state = 'none';
   return found;
@@ -771,7 +825,19 @@ begin
   select * into g from games where id = r.game_id for update;
   select * into r from registrations where id = r.id for update;
 
-  if r.payment_intent_id = p_pi then return jsonb_build_object('result', 'already'); end if;
+  if r.payment_intent_id = p_pi
+     or exists (select 1 from stripe_tasks where registration_id = r.id and payment_intent_id = p_pi) then
+    return jsonb_build_object('result', 'already');
+  end if;
+
+  -- A second payment for a sign-up that already has one: return the extra money and leave the first alone.
+  if r.payment_intent_id is not null then
+    insert into stripe_tasks (registration_id, kind, reason, payment_intent_id)
+    values (r.id, 'release_or_refund', 'duplicate payment', p_pi);
+    insert into payment_events (registration_id, game_id, user_id, kind, amount_cents, stripe_ref)
+    values (r.id, g.id, r.user_id, case when p_captured then 'charged' else 'authorized' end, p_amount, p_pi);
+    return jsonb_build_object('result', 'duplicate');
+  end if;
 
   if r.status in ('holding','offered') and r.pay_state = 'none' then
     update registrations
@@ -785,8 +851,14 @@ begin
     perform notify(r.user_id, 'payment_confirmed', 'You''re in! ✓',
       'Your spot in ' || cat_name(g.category_id) || ' on ' || fmt_day(g.kickoff_at) || ' at ' || fmt_time(g.kickoff_at) ||
       ' (' || g.location || ') is confirmed. ' || case when p_captured then fmt_money(p_amount) || ' was charged.'
+        when now() >= g.drop_deadline_at then 'Your card is being charged ' || fmt_money(p_amount) || '.'
         else 'Your card is on hold for ' || fmt_money(p_amount) || ' and will be charged ' ||
              fmt_day(g.drop_deadline_at) || ' at ' || fmt_time(g.drop_deadline_at) || '. Drop before then for free.' end);
+
+    -- The payment page was opened before the drop deadline but finished after it: charge the card now.
+    if not p_captured and now() >= g.drop_deadline_at then
+      perform enqueue_task(r.id, 'capture', 'paid after drop deadline');
+    end if;
 
     -- Someone who dropped after the deadline gets refunded now that their spot was filled.
     select * into d from registrations
@@ -844,6 +916,7 @@ begin
    where game_id = g.id and user_id = p.id and status in ('holding','confirmed','waitlisted','offered') for update;
   if not found then return jsonb_build_object('message', 'You''re not signed up for this game.'); end if;
   ph := game_phase(g);
+  if ph = 'done' then return jsonb_build_object('message', 'This game is already over.'); end if;
 
   if r.status in ('holding','waitlisted','offered') then
     update registrations set status = case when r.status = 'holding' then 'cancelled' else 'dropped' end,
@@ -866,11 +939,13 @@ begin
     update registrations set status = 'dropped', ended_at = now(),
            late_drop_refund = case when r.pay_state in ('authorized','captured') then 'pending' end
      where id = r.id;
+    if r.pay_state = 'authorized' then perform enqueue_task(r.id, 'capture', 'late drop'); end if;
     msg := 'You''re out. It''s past the drop deadline, so you''ll only be refunded if someone takes your spot.';
   else
     update registrations set status = 'dropped', ended_at = now(),
            late_drop_refund = case when r.pay_state in ('authorized','captured') then 'forfeited' end
      where id = r.id;
+    if r.pay_state = 'authorized' then perform enqueue_task(r.id, 'capture', 'late drop'); end if;
     msg := 'You''re out. Sign-ups are closed, so there''s no refund.';
   end if;
   perform promote(g.id);
@@ -944,7 +1019,10 @@ begin
   if now() >= g.drop_deadline_at and g.captured_at is null and g.cancelled_at is null then
     insert into stripe_tasks (registration_id, kind, reason)
     select id, 'capture', 'drop deadline' from registrations
-     where game_id = g.id and status = 'confirmed' and pay_state = 'authorized';
+     where game_id = g.id and pay_state = 'authorized'
+       and (status = 'confirmed' or late_drop_refund in ('pending','forfeited'))
+       and not exists (select 1 from stripe_tasks t where t.registration_id = registrations.id
+                        and t.kind = 'capture' and t.status = 'pending');
     update games set captured_at = now() where id = g.id;
   end if;
 
@@ -969,7 +1047,8 @@ begin
      where game_id = g.id and late_drop_refund = 'pending';
     insert into stripe_tasks (registration_id, kind, reason)
     select id, 'capture', 'sign-ups closed' from registrations
-     where game_id = g.id and status = 'confirmed' and pay_state = 'authorized'
+     where game_id = g.id and pay_state = 'authorized'
+       and (status = 'confirmed' or late_drop_refund in ('pending','forfeited'))
        and not exists (select 1 from stripe_tasks t where t.registration_id = registrations.id
                         and t.kind = 'capture' and t.status = 'pending');
     update games set closed_processed = true where id = g.id;
@@ -1187,16 +1266,42 @@ end $$;
 
 create or replace function public.tick_db() returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare gid bigint; out jsonb := '[]'::jsonb;
+declare gid bigint; out jsonb := '[]'::jsonb; err text;
 begin
   for gid in select id from games
-              where now() >= opens_at - interval '1 minute'
-                and (ends_at > now() or not closed_processed)
+              where now() >= opens_at - interval '1 minute' and cancelled_at is null
+                and (ends_at > now() or not closed_processed
+                     or exists (select 1 from registrations r where r.game_id = games.id and r.status in ('holding','offered')))
               order by kickoff_at loop
-    out := out || jsonb_build_array(tick_game(gid));
+    -- A problem with one game must not stop the others.
+    begin
+      out := out || jsonb_build_array(tick_game(gid));
+    exception when others then
+      err := concat_ws('; ', err, 'game ' || gid || ': ' || sqlerrm);
+      out := out || jsonb_build_array(jsonb_build_object('game', gid, 'error', sqlerrm));
+    end;
   end loop;
-  return out || tick_motm();
+  begin
+    out := out || tick_motm();
+  exception when others then
+    err := concat_ws('; ', err, 'Man of the Match: ' || sqlerrm);
+    out := out || jsonb_build_array(jsonb_build_object('motm_error', sqlerrm));
+  end;
+  update settings set last_tick_at = now(), last_tick_error = left(err, 500) where id = 1;
+  return out;
 end $$;
+
+-- Is the app keeping up with its work? Used by the status page. Counts only, no names or amounts.
+create or replace function public.health_report() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'last_run_seconds', (select extract(epoch from now() - last_tick_at)::int from settings where id = 1),
+    'last_run_ok', (select last_tick_error is null from settings where id = 1),
+    'failed_payments', (select count(*) from stripe_tasks where status = 'failed' and created_at > now() - interval '7 days'),
+    'waiting_payments', (select count(*) from stripe_tasks where status = 'pending' and created_at < now() - interval '30 minutes'),
+    'failed_messages', (select count(*) from outbox where status = 'failed' and created_at > now() - interval '7 days'),
+    'waiting_messages', (select count(*) from outbox where status in ('pending','sending') and created_at < now() - interval '30 minutes')
+  ) $$;
 
 -- Work for the server to do with Stripe.
 create or replace function public.take_tasks(p_limit int default 8) returns jsonb
@@ -1204,10 +1309,10 @@ language sql security definer set search_path = public as $$
   select coalesce(jsonb_agg(jsonb_build_object(
            'id', t.id, 'kind', t.kind, 'reason', t.reason, 'attempts', t.attempts,
            'session_id', coalesce(t.session_id, r.checkout_session_id),
-           'payment_intent_id', r.payment_intent_id, 'registration_id', r.id,
+           'payment_intent_id', coalesce(t.payment_intent_id, r.payment_intent_id), 'registration_id', r.id,
            'amount_cents', r.amount_cents, 'pay_state', r.pay_state) order by t.id), '[]'::jsonb)
     from (select * from stripe_tasks where status = 'pending'
-           and (attempts = 0 or created_at < now() - make_interval(mins => attempts * attempts))
+           and (attempts = 0 or created_at < now() - make_interval(mins => 5 * attempts * attempts))
            order by id limit p_limit) t
     join registrations r on r.id = t.registration_id $$;
 
@@ -1234,6 +1339,17 @@ begin
 
   update stripe_tasks set status = 'done', done_at = now() where id = t.id;
 
+  -- An extra payment was returned. The sign-up's own payment is untouched.
+  if t.payment_intent_id is not null then
+    if p_result in ('released','refunded') then
+      insert into payment_events (registration_id, game_id, user_id, kind, amount_cents, stripe_ref)
+      values (r.id, r.game_id, r.user_id, p_result, coalesce(p_amount, 0), p_ref);
+      perform notify(r.user_id, 'refund_issued', 'Extra payment returned',
+        'You paid twice for the same spot, so we returned the extra ' || fmt_money(p_amount) || '. Your spot isn''t affected.');
+    end if;
+    return;
+  end if;
+
   if p_result in ('released','refunded') then
     update registrations set pay_state = p_result where id = r.id;
     insert into payment_events (registration_id, game_id, user_id, kind, amount_cents, stripe_ref)
@@ -1245,9 +1361,18 @@ begin
              else 'We refunded ' || fmt_money(coalesce(p_amount, r.amount_cents)) || ' to your card. It can take 5–10 business days to show up.' end);
     end if;
   elsif p_result = 'captured' then
-    update registrations set pay_state = 'captured' where id = r.id;
-    insert into payment_events (registration_id, game_id, user_id, kind, amount_cents, stripe_ref)
-    values (r.id, r.game_id, r.user_id, 'captured', coalesce(p_amount, r.amount_cents, 0), p_ref);
+    -- Don't undo a refund that finished or started while this charge was being retried.
+    update registrations set pay_state = 'captured' where id = r.id and pay_state = 'authorized';
+    if not exists (select 1 from payment_events where registration_id = r.id and kind in ('captured','charged') and stripe_ref = p_ref) then
+      insert into payment_events (registration_id, game_id, user_id, kind, amount_cents, stripe_ref)
+      values (r.id, r.game_id, r.user_id, 'captured', coalesce(p_amount, r.amount_cents, 0), p_ref);
+    end if;
+  elsif p_result = 'nothing' and t.kind = 'capture' and r.pay_state = 'authorized' then
+    update registrations set pay_state = 'released' where id = r.id;
+    perform notify_admins('admin_alert', 'A card couldn''t be charged',
+      'The card hold for ' || (select coalesce(full_name, email) from profiles where id = r.user_id) || ' (' ||
+      (select cat_name(category_id) || ' on ' || fmt_day(kickoff_at) from games where id = r.game_id) ||
+      ') ended before it was charged, so they haven''t paid.');
   elsif p_result = 'nothing' and t.kind = 'release_or_refund' and r.pay_state = 'refund_pending' then
     update registrations set pay_state = 'none' where id = r.id;
   end if;
@@ -1258,15 +1383,18 @@ create or replace function public.take_outbox(p_limit int default 25) returns js
 language plpgsql security definer set search_path = public as $$
 declare ids bigint[];
 begin
+  -- Never keep re-sending a message whose result was lost.
+  update outbox set status = 'failed'
+   where status = 'sending' and attempts >= 5 and taken_at < now() - interval '10 minutes';
   select array_agg(id) into ids from (
     select id from outbox
      where (status = 'pending' and (attempts = 0 or taken_at < now() - make_interval(mins => 5 * attempts)))
-        or (status = 'sending' and taken_at < now() - interval '10 minutes')
+        or (status = 'sending' and taken_at < now() - interval '10 minutes' and attempts < 5)
      order by id limit p_limit for update skip locked) x;
   if ids is null then return '[]'::jsonb; end if;
   update outbox set status = 'sending', taken_at = now(), attempts = attempts + 1 where id = any(ids);
   return (select coalesce(jsonb_agg(jsonb_build_object(
-            'id', o.id, 'kind', o.kind, 'title', o.title, 'body', o.body,
+            'id', o.id, 'kind', o.kind, 'attempts', o.attempts, 'title', o.title, 'body', o.body,
             'email', p.email, 'name', p.full_name,
             'subs', coalesce((select jsonb_agg(jsonb_build_object('endpoint', s.endpoint))
                                 from push_subscriptions s where s.user_id = o.user_id), '[]'::jsonb))
@@ -1284,12 +1412,22 @@ begin
 end $$;
 
 -- Push notifications
+-- Only the real browser push services are accepted, so the server can't be pointed at other addresses.
+create or replace function public.push_endpoint_ok(p_endpoint text) returns boolean
+language sql immutable as $$
+  select length(p_endpoint) <= 1000 and p_endpoint ~
+    '^https://(fcm\.googleapis\.com|jmt17\.google\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)*notify\.windows\.com)/' $$;
+
 create or replace function public.save_push(p_endpoint text, p_p256dh text, p_auth text) returns void
 language plpgsql security definer set search_path = public as $$
 declare p profiles := me();
 begin
-  insert into push_subscriptions (endpoint, user_id, p256dh, auth) values (p_endpoint, p.id, p_p256dh, p_auth)
+  if push_endpoint_ok(p_endpoint) is not true then raise exception 'This browser''s notifications aren''t supported.'; end if;
+  insert into push_subscriptions (endpoint, user_id, p256dh, auth) values (p_endpoint, p.id, left(p_p256dh, 200), left(p_auth, 200))
   on conflict (endpoint) do update set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth;
+  -- Keep each person's five newest devices.
+  delete from push_subscriptions where user_id = p.id and endpoint <> p_endpoint and endpoint not in (
+    select endpoint from push_subscriptions where user_id = p.id and endpoint <> p_endpoint order by created_at desc limit 4);
 end $$;
 
 create or replace function public.remove_push(p_endpoint text) returns void
@@ -1372,6 +1510,8 @@ language plpgsql security definer set search_path = public as $$
 declare a profiles := require_admin(); d date := p_first; n int := 0; before int; g games;
 begin
   if p_last is null then p_last := p_first; end if;
+  if p_first is null then raise exception 'Please choose a date.'; end if;
+  if p_first < (now() at time zone tz())::date then raise exception 'That date has already passed.'; end if;
   if p_last < p_first then raise exception 'The last date is before the first date.'; end if;
   if p_last - p_first > 400 then raise exception 'Please add at most about a year of games at a time.'; end if;
   while d <= p_last loop
@@ -1407,7 +1547,8 @@ begin
         'is_admin', p.is_admin, 'created_at', p.created_at,
         'memberships', coalesce((select jsonb_object_agg(m.category_id, jsonb_build_object('status', m.status, 'requested_at', m.requested_at))
                                    from memberships m where m.user_id = p.id), '{}'::jsonb),
-        'games_played', (select count(*) from registrations r where r.user_id = p.id and r.status = 'confirmed'))
+        'games_played', (select count(*) from registrations r join games g on g.id = r.game_id
+                           where r.user_id = p.id and r.status = 'confirmed' and g.ends_at <= now() and not g.is_test))
         order by lower(coalesce(p.full_name, p.email))) from profiles p), '[]'::jsonb));
 end $$;
 
@@ -1431,6 +1572,7 @@ begin
     perform notify(p_user, 'membership_declined', c.name || ' request',
       'Your request to join ' || c.name || ' wasn''t approved this time. Contact the organizer if you have questions.');
   end if;
+  if not is_member(p_user, p_category) then perform release_unpaid(p_user, p_category); end if;
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -1468,6 +1610,7 @@ begin
   if g.cancelled_at is not null then raise exception 'This game was cancelled.'; end if;
   select * into p from profiles where id = p_user;
   if not found then raise exception 'Player not found.'; end if;
+  if p.blocked then raise exception '% is blocked. Unblock them first.', coalesce(p.full_name, p.email); end if;
   if exists (select 1 from registrations where game_id = g.id and user_id = p_user
               and status in ('holding','confirmed','waitlisted','offered')) then
     raise exception '% is already on the list. Remove them first.', coalesce(p.full_name, p.email);
@@ -1494,18 +1637,20 @@ end $$;
 
 create or replace function public.admin_move(p_reg bigint, p_direction text) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare a profiles := require_admin(); r registrations; other registrations; grp text[]; tmp timestamptz;
+declare a profiles := require_admin(); r registrations; other registrations; waiting boolean; tmp timestamptz;
 begin
   select * into r from registrations where id = p_reg;
   if not found then raise exception 'Player not found.'; end if;
   perform 1 from games where id = r.game_id for update;
-  grp := case when r.status in ('waitlisted','offered') then array['waitlisted','offered']
-              else array['confirmed','holding'] end;
+  -- Same two lists the organizer sees: a saved spot belongs to the players, not the waitlist.
+  waiting := r.status = 'waitlisted' or (r.status = 'offered' and r.reserved_by is null);
   if p_direction = 'up' then
-    select * into other from registrations where game_id = r.game_id and status = any(grp)
+    select * into other from registrations where game_id = r.game_id and status in ('holding','confirmed','waitlisted','offered')
+       and (status = 'waitlisted' or (status = 'offered' and reserved_by is null)) = waiting
        and (sort_at, id) < (r.sort_at, r.id) order by sort_at desc, id desc limit 1;
   else
-    select * into other from registrations where game_id = r.game_id and status = any(grp)
+    select * into other from registrations where game_id = r.game_id and status in ('holding','confirmed','waitlisted','offered')
+       and (status = 'waitlisted' or (status = 'offered' and reserved_by is null)) = waiting
        and (sort_at, id) > (r.sort_at, r.id) order by sort_at, id limit 1;
   end if;
   if not found then return jsonb_build_object('ok', true); end if;
@@ -1523,7 +1668,13 @@ begin
   select * into g from games where id = p_game for update;
   if not found then raise exception 'That game doesn''t exist anymore.'; end if;
   if g.cancelled_at is not null then raise exception 'This game is already cancelled.'; end if;
-  update games set cancelled_at = now(), cancel_reason = nullif(trim(p_reason), '') where id = g.id;
+  -- A washed-out game is often cancelled that night or the next day, so allow a day after it ends.
+  if now() > g.ends_at + interval '1 day' then
+    raise exception 'This game is already over. To refund someone, remove them from the list and choose refund.';
+  end if;
+  update games set cancelled_at = now(), cancel_reason = nullif(trim(p_reason), ''),
+                   motm_state = case when motm_state = 'open' then 'skipped' else motm_state end
+   where id = g.id;
   for r in select * from registrations where game_id = g.id and status in ('holding','confirmed','waitlisted','offered') for update loop
     update registrations set status = 'cancelled', ended_at = now() where id = r.id;
     perform close_session(r);
@@ -1534,8 +1685,8 @@ begin
       case when r.pay_state in ('authorized','captured') then ' Your payment is being returned automatically.' else '' end);
     n := n + 1;
   end loop;
-  -- Pending late-drop refunds: refund those too, since the game isn't happening.
-  for r in select * from registrations where game_id = g.id and late_drop_refund = 'pending' for update loop
+  -- Late drops that weren't refunded: refund those too, since the game isn't happening.
+  for r in select * from registrations where game_id = g.id and late_drop_refund in ('pending','forfeited') for update loop
     update registrations set late_drop_refund = 'refunded' where id = r.id;
     perform give_money_back(r, 'game cancelled');
   end loop;
@@ -1544,22 +1695,38 @@ end $$;
 
 create or replace function public.admin_update_game(p_game bigint, p_location text, p_max_players int, p_kickoff_time time) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare a profiles := require_admin(); g games; c categories; k timestamptz;
+declare a profiles := require_admin(); g games; n games; c categories; k timestamptz;
 begin
   select * into g from games where id = p_game for update;
   if not found then raise exception 'That game doesn''t exist anymore.'; end if;
+  if game_phase(g) in ('done','cancelled') then raise exception 'This game is over or cancelled, so it can''t be changed.'; end if;
+  if p_max_players not between 2 and 100 then raise exception 'Max players must be between 2 and 100.'; end if;
   select * into c from categories where id = g.category_id;
   if p_max_players is not null and p_max_players < active_count(g.id) then
     raise exception 'There are already % players. Remove some before lowering the limit.', active_count(g.id);
   end if;
   k := case when p_kickoff_time is null then g.kickoff_at
             else local_ts((g.kickoff_at at time zone tz())::date, p_kickoff_time) end;
+  if k <> g.kickoff_at and k <= now() then raise exception 'That kickoff time has already passed.'; end if;
+  if exists (select 1 from games x where x.category_id = g.category_id and x.kickoff_at = k and x.id <> g.id) then
+    raise exception 'There is already a game at that time.';
+  end if;
   update games set location = coalesce(nullif(trim(p_location), ''), location),
                    max_players = coalesce(p_max_players, max_players),
                    kickoff_at = k,
                    ends_at = case when is_test then ends_at else k + make_interval(mins => c.duration_minutes) end,
                    closes_at = case when is_test then closes_at else k - make_interval(mins => c.close_minutes_before) end
-   where id = g.id;
+   where id = g.id returning * into n;
+  -- Moved later after sign-ups had closed: they are open again, so they need closing again.
+  if g.closed_processed and n.closes_at > now() then update games set closed_processed = false where id = g.id; end if;
+  -- Players plan around the time and place, so tell everyone on the list when either changes.
+  if n.kickoff_at <> g.kickoff_at or n.location <> g.location then
+    insert into outbox (user_id, kind, title, body)
+    select user_id, 'game_changed', 'Game details changed ⚠️',
+           cat_name(g.category_id) || ' on ' || fmt_day(n.kickoff_at) || ' is now at ' || fmt_time(n.kickoff_at) || ', ' || n.location ||
+           '. (It was ' || fmt_time(g.kickoff_at) || ', ' || g.location || '.)'
+      from registrations where game_id = g.id and status in ('holding','confirmed','waitlisted','offered');
+  end if;
   perform promote(g.id);
   return jsonb_build_object('ok', true);
 end $$;
@@ -1631,7 +1798,11 @@ language plpgsql security definer set search_path = public as $$
 declare a profiles := require_admin();
 begin
   if p_user = a.id then raise exception 'You can''t block yourself.'; end if;
+  if p_blocked and exists (select 1 from profiles where id = p_user and is_admin) then
+    raise exception 'Remove them as organizer first.';
+  end if;
   update profiles set blocked = p_blocked where id = p_user;
+  if p_blocked then perform release_unpaid(p_user); end if;
   return jsonb_build_object('ok', true);
 end $$;
 

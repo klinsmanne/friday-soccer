@@ -1,6 +1,6 @@
 // Server tests (run: node --import ./tests/cf-stub.mjs tests/server_test.mjs)
 import assert from 'node:assert/strict';
-import { verifyWebhook } from '../src/stripe.js';
+import { verifyWebhook, stripeMode } from '../src/stripe.js';
 import { generateVapidKeys, vapidAuthHeader } from '../src/push.js';
 import { sendEmails, makeReplyReader, buildMessage } from '../src/mail.js';
 
@@ -100,12 +100,14 @@ function fakeSmtp(script) {
 
 // --- Worker: sign-up creates a correct Stripe checkout ---
 {
+  // Shaped like a real Supabase token from an emailed code.
+  const goodToken = `h.${Buffer.from(JSON.stringify({ sub: 'u1', amr: [{ method: 'otp' }] })).toString('base64url')}.s`;
   const calls = [];
   globalThis.fetch = async (url, init = {}) => {
     url = String(url);
     calls.push({ url, init });
     const j = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
-    if (url.endsWith('/auth/v1/user')) return init.headers.Authorization === 'Bearer good' ? j({ id: 'u1' }) : j({}, 401);
+    if (url.endsWith('/auth/v1/user')) return init.headers.Authorization === `Bearer ${goodToken}` ? j({ id: 'u1' }) : j({}, 401);
     if (url.endsWith('/rpc/claim_spot')) return j({ action: 'pay', registration_id: 42, amount_cents: 805, email: 'p@x.com',
       description: 'Friday Soccer — Friday, October 16, 10:00 PM at Ackerman Soccer', capture: 'manual', checkout_session_id: null });
     if (url.endsWith('/v1/checkout/sessions')) return j({ id: 'cs_test_1', url: 'https://checkout.stripe.com/c/pay/cs_test_1' });
@@ -118,7 +120,7 @@ function fakeSmtp(script) {
   const ctx = { waitUntil() {} };
   let r = await worker.fetch(new Request('https://soccer.example/api/checkout', { method: 'POST' }), env, ctx);
   assert.equal(r.status, 401); ok('checkout requires sign-in');
-  r = await worker.fetch(new Request('https://soccer.example/api/checkout', { method: 'POST', headers: { Authorization: 'Bearer good' }, body: JSON.stringify({ game_id: 7 }) }), env, ctx);
+  r = await worker.fetch(new Request('https://soccer.example/api/checkout', { method: 'POST', headers: { Authorization: `Bearer ${goodToken}` }, body: JSON.stringify({ game_id: 7 }) }), env, ctx);
   const out = await r.json();
   assert.equal(out.url, 'https://checkout.stripe.com/c/pay/cs_test_1'); ok('checkout returns the Stripe payment page');
   const sc = calls.find((c) => c.url.endsWith('/v1/checkout/sessions'));
@@ -126,13 +128,40 @@ function fakeSmtp(script) {
   assert.equal(params.get('payment_intent_data[capture_method]'), 'manual');
   assert.equal(params.get('line_items[0][price_data][unit_amount]'), '805');
   assert.equal(params.get('metadata[registration_id]'), '42');
-  assert.equal(params.get('success_url'), 'https://soccer.example/?paid=1');
+  assert.equal(params.get('success_url'), 'https://soccer.example/?paid=1&game=7');
   assert.equal(params.get('payment_method_types[0]'), 'card');
   ok('Stripe checkout: $8.05, card/Apple Pay/Google Pay, hold-then-charge, linked to the sign-up');
   const rpcCall = calls.find((c) => c.url.endsWith('/rpc/claim_spot'));
   assert.equal(rpcCall.init.headers.apikey, 'sb_secret_x');
   assert.equal(rpcCall.init.headers.Authorization, undefined); ok('server key sent the way new Supabase keys require');
   assert.deepEqual(JSON.parse(rpcCall.init.body), { p_user: 'u1', p_game: 7 }); ok('spot claimed for the signed-in player, for the chosen game');
+}
+
+// --- Details that only matter now and then ---
+{
+  assert.deepEqual([' sk_live_x\n', 'rk_live_x', 'sk_test_x', undefined].map((k) => stripeMode({ STRIPE_SECRET_KEY: k })), ['live', 'live', 'test', 'test']);
+  ok('live key recognized even with stray spaces around it');
+
+  const { processOutbox, processTasks } = await import('../src/tick.js');
+  const k = await generateVapidKeys(), secrets = { vapid_public: k.publicKey, vapid_private_jwk: k.privateJwk };
+  let pushes = 0; const results = [];
+  globalThis.fetch = async (url, init = {}) => {
+    url = String(url);
+    const j = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
+    if (url.includes('push.apple.com')) { pushes++; return new Response('', { status: 201 }); }
+    const args = init.body && url.includes('/rpc/') ? JSON.parse(init.body) : {};
+    if (url.endsWith('/rpc/get_secret')) return j(secrets[args.p_key]);
+    if (url.endsWith('/rpc/take_outbox')) return j([1, 2].map((attempts) => ({ id: attempts, attempts, title: 't', body: 'b', email: 'a@b.co', name: 'A', subs: [{ endpoint: 'https://web.push.apple.com/x' }] })));
+    if (url.endsWith('/rpc/take_tasks')) return j([{ id: 1, kind: 'expire_session', session_id: 'cs_old', attempts: 0 }]);
+    if (url.endsWith('/rpc/task_done')) { results.push(args); return j(null); }
+    if (url.includes('api.stripe.com')) return j({ error: { message: 'No such session' } }, 404);
+    return j(null);
+  };
+  const env = { SUPABASE_URL: 'https://db.example', SUPABASE_SERVICE_KEY: 'sb_secret_x', STRIPE_SECRET_KEY: 'sk_live_x' };
+  await processOutbox(env, () => {});
+  assert.equal(pushes, 1); ok('retrying an email does not buzz the phone again');
+  await processTasks(env);
+  assert.equal(results[0].p_ok, true); ok('a payment page left over from test mode is not a payment problem');
 }
 
 console.log(`\n${passed} server checks passed`);

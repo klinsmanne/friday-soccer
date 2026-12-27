@@ -22,13 +22,13 @@ if [ "$RESULT" = "18 got spots, 22 waitlisted" ]; then echo "ok - 40 simultaneou
 
 # Two devices opening a new payment page for the same spot, over and over: no errors, and only the newest page stays open.
 # Two people using the same invitation at the same moment, 20 times over: only one ever gets in.
-$PSQL -c "delete from invites" -c "insert into invites (phone, category_ids, token, expires_at) select '+1312555' || lpad(i::text, 4, '0'), '{friday}', 'race-' || i, clock() + interval '1 day' from generate_series(1, 20) i" \
+$PSQL -c "delete from invites" -c "insert into invites (phone, category_ids, token, expires_at) select '+1312556' || lpad(i::text, 4, '0'), '{friday}', 'race-' || i, clock() + interval '1 day' from generate_series(1, 20) i" \
   -c "delete from memberships" >/dev/null
 pids3=()
 i=0
 for u in $($PSQL -t -A -c "select id from auth.users where email like 'race%' order by id"); do
   n=$((i / 2 + 1)); i=$((i + 1))
-  $PSQL -c "set request.jwt.claim.sub = '$u'" -c "select redeem_invite('312555$(printf %04d $n)', 'race-$n')" >/dev/null &
+  $PSQL -c "set request.jwt.claim.sub = '$u'" -c "select redeem_invite('312556$(printf %04d $n)', 'Racer', true, 'race-$n')" >/dev/null &
   pids3+=($!)
 done
 for p in "${pids3[@]}"; do wait $p; done

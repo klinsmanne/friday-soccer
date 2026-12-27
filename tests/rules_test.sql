@@ -48,7 +48,7 @@ begin
   perform pg_temp.as_user(1);
   tok := admin_invite(ph, null, cats)->>'token';
   perform pg_temp.as_user(i);
-  if redeem_invite(ph, tok)->>'ok' is distinct from 'true' then raise exception 'FAILED: player % could not join', i; end if;
+  if redeem_invite(ph, 'Player ' || i, true, tok)->>'ok' is distinct from 'true' then raise exception 'FAILED: player % could not join', i; end if;
   perform save_profile('Player ' || i, ph, true, null);
 end $$;
 select pg_temp.as_user(22);

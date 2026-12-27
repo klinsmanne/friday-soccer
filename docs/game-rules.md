@@ -13,7 +13,7 @@ All times are US Central. Only the owner changes a rule; when one changes, updat
 - Once approved, a member stays in until an organizer removes them. They never need another invitation, unless they are
   removed from every group.
 - Players can change the name others see whenever they like. Organizers also keep seeing the name and number they invited.
-  Only an organizer can change the number of someone who joined by invitation.
+  Only an organizer can change the number of someone who joined by invitation. Each number belongs to one member.
 - A member can ask to join the other group (Friday or Wednesday); an organizer approves that too.
 - Approval lets a member see and sign up for that group's games. Every priced game is still paid at sign-up.
 

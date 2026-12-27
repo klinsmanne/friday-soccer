@@ -5,11 +5,12 @@ import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { calendarFile } from '../src/calendar.js';
 
 const DB = process.argv[2] || 'dev';
 const PORT = Number(process.argv[3] || 8787);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../public');
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
 // Use the live site's page rules here too, so anything they block shows up in the preview.
 const pageRules = /Content-Security-Policy: (.*)/.exec(readFileSync(path.join(ROOT, '_headers'), 'utf8'))[1];
 let fakeNow = process.env.FAKE_NOW || '';
@@ -74,6 +75,11 @@ http.createServer(async (req, res) => {
       await sql(`select attach_checkout(${claim.registration_id}, 'cs_dev_${claim.registration_id}_${Date.now()}', 'u')`);
       await sql(`select payment_completed(null, ${claim.registration_id}, 'pi_dev_${Date.now()}', ${claim.amount_cents}, ${claim.capture === 'automatic'})`);
       return send(res, 200, { action: 'redirect', url: `/?paid=1&game=${Number(game_id)}` });
+    }
+    if (p === '/api/calendar') {
+      const file = calendarFile(url.searchParams, `http://localhost:${PORT}`, Math.floor((fakeNow ? new Date(fakeNow) : new Date()) / 1000));
+      if (!file) return send(res, 404, { error: 'Not found' });
+      res.writeHead(200, { 'Content-Type': 'text/calendar' }); return res.end(file);
     }
     if (p === '/api/kick') return send(res, 200, { ok: true });
     const file = path.join(ROOT, p === '/' ? 'index.html' : p);

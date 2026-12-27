@@ -1,0 +1,31 @@
+# Security rules
+
+How the app is protected, and what every change must keep true. This file is public: describe rules that are
+live, never a weakness that is still open.
+
+## Who can do what
+| Who | How they are recognized | What they can reach |
+|---|---|---|
+| Visitor | nobody signed in | the sign-in page, `/api/config`, `/api/health`, `public_config()` |
+| Signed in, not approved | code sent to their email | their own profile, history and membership requests |
+| Approved member | organizer approval, per group | that group's games and player names; their own sign-ups |
+| Organizer | `profiles.is_admin`, not blocked | everything under Organizer |
+| Server (Cloudflare Worker) | Supabase secret key | database functions that move money or send messages |
+
+## Rules for every change
+1. **No direct table access.** Row level security is on for every table and players have no table rights. New tables need the same.
+2. **Functions are private by default.** Grant a function to `authenticated` only if players need it, and add it to the list in `tests/security_test.sql`.
+3. **Every `admin_` function starts with `require_admin()`.** Every player function gets the person from `me()`, never from an argument.
+4. **Only emailed-code sign-ins count.** Password and anonymous sessions are refused by the database and the Worker.
+5. **Money follows Stripe, not the browser.** Spots are confirmed only by a signed Stripe webhook. One sign-up keeps one payment; any extra payment is returned.
+6. **Anything that sends email or calls a service has a limit.** The Gmail account also sends sign-in codes, so running out of email locks people out.
+7. **The server only calls known addresses:** Supabase, Stripe, Gmail and the browser push services in `src/push.js`.
+8. **Escape everything on screen** with `esc()`. The page policy in `public/_headers` blocks inline scripts, so use `addEventListener` or `.onclick`, never `onclick="…"`. A new outside service must be added to that policy.
+9. **Errors shown to visitors are generic.** Details go to the Cloudflare log.
+10. **No secrets, member names or personal emails in the repo.** Keys live in Cloudflare only.
+
+## Checks
+`bash tests/security.sh` runs the database and server security checks. It needs the local Postgres used by `tests/run.sh`.
+
+## Reporting a problem
+Tell the organizer privately. Please don't open a public issue.

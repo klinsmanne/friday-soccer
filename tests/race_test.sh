@@ -17,6 +17,16 @@ for u in $($PSQL -t -A -c "select id from auth.users where email like 'race%'");
   pids+=($!)
 done
 for p in "${pids[@]}"; do wait $p; done
-$PSQL -t -A -c "select case when count(*) filter (where status='holding') = 18 and count(*) filter (where status='waitlisted') = 22
-  then 'ok - 40 simultaneous taps: exactly 18 got spots, 22 waitlisted' else 'FAILED race: ' || count(*) filter (where status='holding') || ' holding' end
-  from registrations"
+RESULT=$($PSQL -t -A -c "select count(*) filter (where status='holding') || ' got spots, ' || count(*) filter (where status='waitlisted') || ' waitlisted' from registrations")
+if [ "$RESULT" = "18 got spots, 22 waitlisted" ]; then echo "ok - 40 simultaneous taps: exactly $RESULT"; else echo "FAILED race: $RESULT"; exit 1; fi
+
+# Two devices opening a new payment page for the same spot, over and over: no errors, and only the newest page stays open.
+REG=$($PSQL -t -A -c "select id from registrations where status = 'holding' limit 1")
+$PSQL -c "select attach_checkout($REG, 'cs_first', 'u')" >/dev/null
+for d in a b c d; do
+  (for i in $(seq 1 25); do echo "select attach_checkout($REG, 'cs_${d}_$i', 'u');"; done) | $PSQL -v ON_ERROR_STOP=1 >/dev/null 2>&1 &
+  pids2+=($!)
+done
+for p in "${pids2[@]}"; do wait $p || { echo "FAILED race: payment pages got in each other's way"; exit 1; }; done
+LEFT=$($PSQL -t -A -c "select count(*) from stripe_tasks where kind = 'expire_session' and registration_id = $REG")
+if [ "$LEFT" = "100" ]; then echo "ok - 4 devices, 101 payment pages: every replaced page is closed"; else echo "FAILED race: $LEFT of 100 replaced pages closed"; exit 1; fi

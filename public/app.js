@@ -59,7 +59,11 @@ async function authCall(path, body) {
     method: 'POST', headers: { apikey: c.supabaseKey, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.msg || d.error_description || d.message || 'Something went wrong. Please try again.');
+  if (!r.ok) {
+    const err = new Error(d.msg || d.error_description || d.message || 'Something went wrong. Please try again.');
+    err.status = r.status;
+    throw err;
+  }
   return d;
 }
 
@@ -73,7 +77,11 @@ async function token() {
   if (S.session.expires_at - 60 < Date.now() / 1000) {
     if (!S.refreshing) {
       S.refreshing = authCall('token?grant_type=refresh_token', { refresh_token: S.session.refresh_token })
-        .then(setSession, () => setSession(null))
+        .then(setSession, (e) => {
+          // Only a real "no" signs the player out. A lost connection or a busy server is worth another try.
+          if (e.status >= 400 && e.status < 500 && e.status !== 429) setSession(null);
+          else throw new Error('Couldn\'t connect. Check your internet connection and try again.');
+        })
         .finally(() => { S.refreshing = null; });
     }
     await S.refreshing;
@@ -114,6 +122,8 @@ function signedOut() { setSession(null); S.home = null; route(); }
 
 // ---------- routing ----------
 window.addEventListener('hashchange', () => route());
+// Coming back from Stripe with the Back button shows a frozen copy of the page: load it fresh.
+window.addEventListener('pageshow', (e) => { if (e.persisted) { S.home = null; route(); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.session && ['', '#', '#/'].includes(location.hash)) loadHome(); });
 
 async function route() {
@@ -127,8 +137,8 @@ async function route() {
     if (!me.full_name || !me.waiver || (!me.is_admin && !hasRequest)) return renderProfile(true);
     if (h.startsWith('/admin') && me.is_admin) { const [, , tab, id] = h.split('/'); return renderAdmin(tab || 'games', id); }
     if (h === '/profile') return renderProfile(false);
-    if (h === '/history') return renderHistory();
-    if (h === '/motm') return renderMotm();
+    if (h === '/history') return await renderHistory();
+    if (h === '/motm') return await renderMotm();
     if (!S.home.sections.length) return renderPending();
     return renderHome();
   } catch (e) {
@@ -234,7 +244,20 @@ function renderProfile(first) {
   };
 }
 
-async function signOut() { try { await authCall('logout', {}); } catch {} signedOut(); }
+async function signOut() {
+  // Stop this device getting the person's notifications, then end the session on the server too.
+  try {
+    const reg = 'serviceWorker' in navigator && await navigator.serviceWorker.getRegistration();
+    const sub = reg && reg.pushManager && await reg.pushManager.getSubscription();
+    if (sub) { await rpc('remove_push', { p_endpoint: sub.endpoint }); await sub.unsubscribe(); }
+  } catch {}
+  store('fs_push_on', null); store('fs_push_dismissed', null);
+  try {
+    const c = await config(), t = await token();
+    if (t) await fetch(`${c.supabaseUrl}/auth/v1/logout?scope=local`, { method: 'POST', headers: { apikey: c.supabaseKey, Authorization: `Bearer ${t}` } });
+  } catch {}
+  signedOut();
+}
 
 function renderPending() {
   const h = S.home;
@@ -250,6 +273,7 @@ function renderPending() {
     </section>
     <p class="center small"><button class="linkbtn muted" id="out">Sign out</button></p>`;
   document.getElementById('out').onclick = signOut;
+  clearInterval(S.poll); clearInterval(S.refreshTimer);
   S.refreshTimer = setInterval(() => { if (!document.hidden) { S.home = null; route(); } }, 60000);
 }
 
@@ -330,7 +354,7 @@ function sectionHtml(sec, me) {
     return `${head}<section class="card center muted">No ${esc(sec.category)} are scheduled yet. You'll get an email when sign-ups open.</section>`;
   }
   return head + views.map((v) => gameBlockHtml(v, me)).join('') +
-    (sec.upcoming.length ? `<section class="card"><details><summary>Upcoming ${esc(sec.category)} (${sec.upcoming.length})</summary>
+    (sec.upcoming.length ? `<section class="card"><details data-cat="${esc(sec.category_id)}"><summary>Upcoming ${esc(sec.category)} (${sec.upcoming.length})</summary>
       ${sec.upcoming.map((u) => `<div class="row-item"><div class="who"><b>${esc(longDay(u.kickoff_at))}</b>
         <span>${u.cancelled ? 'Cancelled' : `${esc(timeOf(u.kickoff_at))} · sign-ups open ${esc(whenOf(u.opens_at))}, ${esc(dayOf(u.opens_at))}`}</span></div></div>`).join('')}
       </details></section>` : '');
@@ -370,11 +394,17 @@ function renderHome() {
   S.skew = new Date(h.server_now).getTime() - Date.now();
   const params = new URLSearchParams(location.search);
   let banner = '';
-  const anyConfirmedNow = h.sections.some((s) => viewsOf(s).some((v) => v.my && v.my.status === 'confirmed'));
+  // Look at the game that was just paid for: being in another game says nothing about this payment.
+  const paidGame = Number(params.get('game'));
+  const confirmedNow = h.sections.some((s) => viewsOf(s).some((v) => v.my && v.my.status === 'confirmed' && (!paidGame || v.game.id === paidGame)));
   if (params.get('paid')) {
-    banner = anyConfirmedNow ? `<div class="notice ok"><b>Payment received — you're in!</b></div>`
+    S.paidChecks = (S.paidChecks || 0) + 1;
+    const waited = !confirmedNow && S.paidChecks > 24;   // about a minute
+    banner = waited ? `<div class="notice warn"><b>We're still checking your payment.</b> We'll email you when it's settled. If your spot was already gone, your money is returned automatically.</div>`
+      : confirmedNow ? `<div class="notice ok"><b>Payment received — you're in!</b></div>`
       : `<div class="notice ok"><b>Payment received.</b> Confirming your spot…</div>`;
-    if (anyConfirmedNow) history.replaceState(null, '', '/' + location.hash); else setTimeout(loadHome, 2500);
+    if (confirmedNow || waited) { S.paidChecks = 0; history.replaceState(null, '', '/' + location.hash); }
+    else { clearTimeout(S.paidTimer); S.paidTimer = setTimeout(loadHome, 2500); }
   } else if (params.get('checkout') === 'cancelled') {
     history.replaceState(null, '', '/' + location.hash);
     banner = `<div class="notice warn">You didn't finish paying. If your spot is still held, you can finish within a few minutes.</div>`;
@@ -383,6 +413,7 @@ function renderHome() {
   const adminNote = h.me.is_admin && h.pending_requests ? `<a class="notice info row" href="#/admin/members" style="display:flex;text-decoration:none;color:inherit">
       <span><b>${h.pending_requests} membership request${h.pending_requests > 1 ? 's' : ''}</b> waiting for you</span><span class="tag warn">Review</span></a>` : '';
 
+  const upcomingOpen = [...app.querySelectorAll('details[data-cat]')].filter((x) => x.open).map((x) => x.dataset.cat);
   app.innerHTML = `${topBar(h.me.is_admin ? `<a class="iconbtn" href="#/admin">Organizer${h.pending_requests ? ` <span class="dot">${h.pending_requests}</span>` : ''}</a>` : '<a class="iconbtn" href="#/profile">Profile</a>')}
     ${banner}${adminNote}
     <div class="me-line">${esc(h.me.full_name)} ${badgeHtml(h.me.badges)}</div>
@@ -397,6 +428,7 @@ function renderHome() {
     </section>
     <nav class="foot"><a href="#/history">My games & payments</a><a href="#/motm">🏆 MOTM</a><a href="#/profile">Profile</a>${h.me.is_admin ? '<a href="#/admin">Organizer</a>' : ''}</nav>`;
 
+  app.querySelectorAll('details[data-cat]').forEach((x) => { x.open = upcomingOpen.includes(x.dataset.cat); });
   app.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => handleAction(b.dataset.act, Number(b.dataset.game), b); });
   app.querySelectorAll('[data-vote]').forEach((b) => {
     b.onclick = async () => {
@@ -445,7 +477,7 @@ async function handleAction(act, gameId, btn) {
     else if (my.status === 'waitlisted') { title = 'Leave the waitlist?'; text = 'You\'ll lose your place in line.'; yes = 'Leave waitlist'; }
     else if (my.status === 'offered' && my.reserved_by) { title = 'Release your saved spot?'; text = 'It will go to the next person.'; yes = 'Release it'; }
     else if (my.status === 'offered') { title = 'Turn down this spot?'; text = 'It will be offered to the next person.'; yes = 'Give it away'; }
-    else if (my.is_manual) text = 'Your spot will go to the next person.';
+    else if (my.is_manual || !g.price_cents) text = 'Your spot will go to the next person.';
     else if (new Date() < new Date(g.drop_deadline_at)) text = `You'll get your ${money(g.price_cents)} back automatically.`;
     else if (g.phase === 'open') text = `It's past the drop deadline (${whenOf(g.drop_deadline_at)}), so you'll only get a refund if someone takes your spot.`;
     else text = 'Sign-ups are closed, so there\'s no refund.';
@@ -544,7 +576,7 @@ async function renderHistory() {
   app.innerHTML = `${topBar('<a class="iconbtn" href="#/">Back</a>')}
     <section class="card"><h2>My games</h2>
       ${d.games.length ? `<table class="simple"><tr><th>Game</th><th>Status</th></tr>${d.games.map((x) => `<tr><td>${esc(dayOf(x.kickoff_at))}<br><span class="muted small">${esc(x.category)}</span></td>
-        <td>${x.cancelled ? '<span class="tag grey">Game cancelled</span>' : `<span class="tag ${x.status === 'confirmed' ? '' : 'grey'}">${esc(label[x.status] || x.status)}</span>`}</td></tr>`).join('')}</table>`
+        <td>${x.cancelled ? '<span class="tag grey">Game cancelled</span>' : `<span class="tag ${x.status === 'confirmed' ? '' : 'grey'}">${esc(x.status === 'confirmed' && new Date(x.kickoff_at) > Date.now() ? 'Signed up' : label[x.status] || x.status)}</span>`}</td></tr>`).join('')}</table>`
         : '<p class="muted">No games yet.</p>'}
     </section>
     <section class="card"><h2>Payments</h2>
@@ -640,7 +672,7 @@ async function adminGame(shell, gameId) {
       <div class="stat"><b>${money(b.collected_cents)}</b><span>Collected</span></div>
       <div class="stat"><b>${money(b.on_hold_cents)}</b><span>${g.is_test ? 'On hold' : `On hold (charged ${esc(whenOf(g.drop_deadline_at))})`}</span></div>
     </div>
-    ${g.phase !== 'cancelled' ? `<div class="btn-row" style="margin-bottom:14px">
+    ${!['cancelled', 'done'].includes(g.phase) ? `<div class="btn-row" style="margin-bottom:14px">
       <button class="btn dark" id="add-me">Add myself</button>
       <button class="btn secondary" id="add-player">Add a player</button>
     </div>` : ''}
@@ -653,7 +685,8 @@ async function adminGame(shell, gameId) {
     ${gone.length ? `<section class="card"><details><summary>Dropped / removed (${gone.length})</summary>
       ${gone.map((r) => `<div class="row-item"><div class="who"><b>${esc(r.name || r.email)}</b><span>${esc(r.status)}${r.late_drop_refund ? ` · late drop, refund ${esc(r.late_drop_refund)}` : ''}</span></div>${payTag(r)}</div>`).join('')}
     </details></section>` : ''}
-    ${g.phase !== 'cancelled' ? `<section class="card"><h2>Change this game</h2>
+    ${!['cancelled', 'done'].includes(g.phase) ? `<section class="card"><h2>Change this game</h2>
+      <p class="muted small">Everyone on the list is told if you change the place or time.</p>
       <form id="eg">
         <label>Location</label><input name="loc" type="text" value="${esc(g.location)}">
         <div class="grid2">
@@ -663,8 +696,9 @@ async function adminGame(shell, gameId) {
         <button class="btn secondary" style="margin-top:14px">Save changes</button>
       </form>
     </section>
-    ${regs.length ? '<button class="btn danger" id="cancel-game">Cancel this game & refund everyone</button>'
-      : '<button class="btn danger" id="delete-game">Remove this game from the schedule</button>'}` : ''}`);
+    ` : ''}
+    ${g.phase === 'cancelled' ? '' : regs.length ? '<button class="btn danger" id="cancel-game">Cancel this game & refund everyone</button>'
+      : '<button class="btn danger" id="delete-game">Remove this game from the schedule</button>'}`);
 
   app.querySelectorAll('[data-move]').forEach((el) => {
     el.onclick = async () => { try { await rpc('admin_move', { p_reg: Number(el.dataset.id), p_direction: el.dataset.move }); adminGame(shell, gameId); } catch (e) { toast(e.message); } };
@@ -692,7 +726,7 @@ async function adminGame(shell, gameId) {
     const options = m.people.filter((p) => !onList.has(p.id) && p.name && (p.is_admin || (p.memberships[g.category_id] || {}).status === 'approved'));
     if (!options.length) return toast(`Every approved ${g.category} member is already on the list`);
     const pick = await modal({ title: 'Add a player', text: `Approved ${esc(g.category)} members. Their spot is saved and they get an email to pay ${money(g.price_cents)} (same pay-by window as a waitlist offer).`,
-      buttons: [...options.slice(0, 40).map((p) => ({ label: p.name, cls: 'secondary', value: p.id })), { label: 'Cancel', cls: 'secondary', value: null }] });
+      buttons: [...options.map((p) => ({ label: p.name, cls: 'secondary', value: p.id })), { label: 'Cancel', cls: 'secondary', value: null }] });
     if (!pick) return;
     try { await rpc('admin_add', { p_game: gameId, p_user: pick }); kick(); toast('Spot saved — they\'ve been told to pay', 5000); adminGame(shell, gameId); } catch (e) { toast(e.message, 5000); }
   };
@@ -700,7 +734,7 @@ async function adminGame(shell, gameId) {
   if (eg) eg.onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
-    try { await rpc('admin_update_game', { p_game: gameId, p_location: f.loc.value, p_max_players: Number(f.max.value), p_kickoff_time: f.ko.value || null }); kick(); toast('Game updated'); S.home = null; adminGame(shell, gameId); }
+    try { await rpc('admin_update_game', { p_game: gameId, p_location: f.loc.value, p_max_players: f.max.value ? Number(f.max.value) : null, p_kickoff_time: f.ko.value || null }); kick(); toast('Game updated'); S.home = null; adminGame(shell, gameId); }
     catch (err) { toast(err.message, 5000); }
   };
   const cg = document.getElementById('cancel-game');
@@ -791,7 +825,8 @@ async function adminMembers(shell) {
 
 async function adminMessage(shell) {
   const d = await rpc('admin_schedule');
-  const games = d.games.filter((g) => g.phase !== 'done');
+  const games = d.games.filter((g) => !['done', 'cancelled'].includes(g.phase));
+  if (!games.length) { app.innerHTML = shell('<section class="card"><h2>Message players</h2><p class="muted">There are no upcoming games to message about.</p></section>'); return; }
   app.innerHTML = shell(`<form class="card" id="m"><h2>Message players</h2>
     <p class="muted small">Goes to everyone signed up for the chosen game (playing and waitlist), by email and notification.</p>
     <label>Game</label><select name="g">${games.map((g) => `<option value="${g.id}">${esc(g.category)} · ${esc(dayOf(g.kickoff_at))} (${g.spots_taken + g.waitlist_count} signed up)</option>`).join('')}</select>
@@ -869,7 +904,9 @@ async function adminHistory(shell) {
   document.getElementById('csv').onclick = () => {
     const rows = [['Date', 'Group', 'Game', 'Player', 'Email', 'Type', 'Amount', 'Stripe reference']];
     for (const p of pays) rows.push([fmt(p.date, { dateStyle: 'short', timeStyle: 'short' }), p.category || '', p.game ? dayOf(p.game) : '', p.player || '', p.email || '', p.kind, (p.amount_cents / 100).toFixed(2), p.stripe_ref || '']);
-    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    // A leading apostrophe stops a spreadsheet from running a player's name as a formula.
+    const cell = (c) => { const v = String(c); return `"${(/^\s*[=+\-@]/.test(v) ? "'" + v : v).replace(/"/g, '""')}"`; };
+    const csv = rows.map((r) => r.map(cell).join(',')).join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
     a.download = 'midwest-fc-payments.csv';

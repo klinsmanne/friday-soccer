@@ -25,6 +25,17 @@ export async function rpc(env, fn, args = {}) {
   return text ? JSON.parse(text) : null;
 }
 
+// The app signs people in with an emailed code only. A password or anonymous session hasn't proven
+// that the person owns the email address, so it isn't accepted. (Supabase has already checked the token.)
+export function sessionAllowed(token) {
+  try {
+    const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const claims = JSON.parse(atob(part));
+    if (claims.is_anonymous === true) return false;
+    return !(Array.isArray(claims.amr) && claims.amr.some((a) => (a && a.method || a) === 'password'));
+  } catch { return false; }
+}
+
 // Checks a player's sign-in token and returns their user record.
 export async function getUser(env, token) {
   if (!token) return null;
@@ -33,5 +44,5 @@ export async function getUser(env, token) {
   });
   if (!res.ok) return null;
   const user = await res.json();
-  return user && user.id ? user : null;
+  return user && user.id && sessionAllowed(token) ? user : null;
 }

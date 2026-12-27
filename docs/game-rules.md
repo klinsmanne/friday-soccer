@@ -18,7 +18,8 @@ All times are US Central. Only the owner changes a rule; when one changes, updat
 ## Dropping out
 - Before Thursday 8:00 PM: full refund.
 - After it: refunded only if someone fills the spot.
-- When an organizer cancels a game, everyone is refunded and told.
+- When an organizer cancels a game, everyone is refunded and told, including people who dropped late. This is possible
+  until a day after the game.
 
 ## Waitlist
 - Joining is free. When a spot opens, the next person is offered it for 2 hours, or 30 minutes on game day.
@@ -28,6 +29,7 @@ All times are US Central. Only the owner changes a rule; when one changes, updat
 - Can approve, remove, refund, block, reorder and message players, and cancel games. Full names show on lists.
 - "Add a player" and "Add myself" save a spot. The player is emailed and pays in the app within the normal offer time,
   counted from when sign-ups open. An unpaid spot goes to the waitlist and the organizer is told.
+- When an organizer changes a game's place or time, everyone on the list is told.
 
 ## Man of the Match
 - After a game, everyone who played can vote for anyone else who played. Votes can change until Monday 10:00 AM.

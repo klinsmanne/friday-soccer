@@ -39,11 +39,18 @@ and download payment history.
 
 ## Tests
 
-- `bash scripts/check.sh` runs everything. It starts its own throwaway Postgres 16.
-- Rule checks (`tests/run.sh`): sign-ups, holds, waitlist offers, deadlines, refunds, memberships, Man of the Match and
-  permissions, plus a race test where 40 simultaneous sign-ups get exactly 18 spots.
-- Server checks (`tests/server_test.mjs`): checkout, webhook signatures, email.
-- `bash scripts/preview.sh` starts a local copy with fake sign-in (code 123456) and fake payments.
+`bash scripts/check.sh` runs everything below, and GitHub runs it on every pull request. It needs Postgres 16, Node 22
+and, for the browser checks, Playwright.
+
+- **Game rules** (`tests/run.sh`): sign-ups, holds, waitlist offers, deadlines, refunds, memberships and Man of the
+  Match, plus 40 people signing up at the same moment for 18 spots.
+- **Simulated game weeks** (`tests/simulate.sh [weeks] [first seed]`): the real server and database against a pretend
+  Stripe that fails, loses messages and repeats them, while players pay late, pay twice and drop out. At the end, every
+  cent has to be where the rules say it belongs.
+- **Browser** (`tests/browser.sh`): a player and an organizer use the app on a phone-sized screen.
+- **Server** (`tests/server_test.mjs`) and **security** (`tests/security.sh`).
+
+`bash scripts/preview.sh` starts a local preview with fake sign-in (code 123456) and fake payments.
 
 ## Running your own copy
 

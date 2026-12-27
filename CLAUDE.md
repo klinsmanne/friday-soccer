@@ -4,7 +4,7 @@ Live app for a weekly pickup soccer game: real members and, once Stripe is live,
 What the app must do is in `docs/game-rules.md`. If code and that file disagree, ask the owner which is right.
 
 ## Commands
-- All checks: `bash scripts/check.sh` (starts its own local Postgres 16; takes a few seconds)
+- All checks: `bash scripts/check.sh` (starts its own local Postgres 16; takes about 30 seconds)
 - Local preview with fake sign-in and payments: `bash scripts/preview.sh [port]`
 
 ## Things the code doesn't tell you

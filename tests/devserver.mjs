@@ -3,12 +3,15 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const DB = process.argv[2] || 'dev';
 const PORT = Number(process.argv[3] || 8787);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../public');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+// Use the live site's page rules here too, so anything they block shows up in the preview.
+const pageRules = /Content-Security-Policy: (.*)/.exec(readFileSync(path.join(ROOT, '_headers'), 'utf8'))[1];
 let fakeNow = process.env.FAKE_NOW || '';
 
 const lit = (v) => v === null || v === undefined ? 'null'
@@ -19,7 +22,7 @@ const lit = (v) => v === null || v === undefined ? 'null'
 function sql(q, sub) {
   const pre = [`set test.now = '${fakeNow}';`, sub ? `set request.jwt.claim.sub = '${sub}';` : ''].join(' ');
   return new Promise((resolve, reject) => {
-    execFile('psql', ['-h', '/tmp/pg', '-U', 'postgres', '-X', '-q', '-t', '-A', '-d', DB, '-c', pre, '-c', q], (err, out, errout) => {
+    execFile('psql', ['-h', process.env.PGHOST || '/tmp/pg', '-U', 'postgres', '-X', '-q', '-t', '-A', '-d', DB, '-c', pre, '-c', q], (err, out, errout) => {
       if (err) reject(new Error((errout || err.message).replace(/^.*ERROR:\s*/s, '').split('\n')[0]));
       else resolve(out.trim());
     });
@@ -41,8 +44,9 @@ http.createServer(async (req, res) => {
       if (token !== '123456') return send(res, 400, { msg: 'Token has expired or is invalid' });
       let id = await sql(`select id from auth.users where email = ${lit(email)}`);
       if (!id) id = await sql(`insert into auth.users (email) values (${lit(email)}) returning id`);
-      return send(res, 200, { access_token: 'dev:' + id, refresh_token: 'r', expires_in: 3600 });
+      return send(res, 200, { access_token: 'dev:' + id, refresh_token: id, expires_in: 3600 });
     }
+    if (p === '/sb/auth/v1/token') { const { refresh_token: id } = await body(req); return send(res, 200, { access_token: 'dev:' + id, refresh_token: id, expires_in: 3600 }); }
     if (p === '/sb/auth/v1/logout') return send(res, 200, {});
     if (p.startsWith('/sb/rest/v1/rpc/')) {
       const fn = p.split('/').pop();
@@ -60,12 +64,12 @@ http.createServer(async (req, res) => {
       // Pretend the player paid on Stripe.
       await sql(`select attach_checkout(${claim.registration_id}, 'cs_dev_${claim.registration_id}_${Date.now()}', 'u')`);
       await sql(`select payment_completed(null, ${claim.registration_id}, 'pi_dev_${Date.now()}', ${claim.amount_cents}, ${claim.capture === 'automatic'})`);
-      return send(res, 200, { action: 'redirect', url: '/?paid=1' });
+      return send(res, 200, { action: 'redirect', url: `/?paid=1&game=${Number(game_id)}` });
     }
     if (p === '/api/kick') return send(res, 200, { ok: true });
     const file = path.join(ROOT, p === '/' ? 'index.html' : p);
     const data = await readFile(file);
-    res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' });
+    res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Content-Security-Policy': pageRules });
     res.end(data);
   } catch (e) {
     send(res, 404, { error: e.message });

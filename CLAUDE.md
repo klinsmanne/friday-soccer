@@ -21,7 +21,7 @@ What makes it good to use is in `docs/product-principles.md`.
 - Supabase keys that start with `sb_secret` go in the `apikey` header only, never as Bearer.
 - The Worker has no npm dependencies, on purpose. Keep it that way unless the owner agrees.
 - The repo name, the Worker name `signup` and the site address are fixed: public links and auto-deploy use them.
-- Cloud sessions can't `curl` the live site. Use WebFetch on `https://signup.midwestfc.workers.dev/api/health`.
+- The live site's status page is `https://signup.midwestfc.workers.dev/api/health`.
 
 ## This repository is public
 Don't commit secrets, members' names, personal email addresses, live data, or details of an unfixed security hole.
@@ -40,7 +40,9 @@ change touches, and run them at the same time. A small change needs one; wording
 |---|---|
 | `security-expert` | sign-in, invitations, permissions, personal data, payments, `schema.sql`, `src/`, workflows |
 | `payments-expert` | anything that can charge, hold or refund money |
-| `product-designer` | anything people see or read |
+| `product-manager` | new feature ideas, what to build next, anything bigger than a fix before it is built |
+| `product-designer` | anything people see or read: look, wording, accessibility, emails, notifications |
+| `privacy-advisor` | new details about people, new kinds of messages, the waiver, refund and payment wording |
 | `qa-tester` | a finished feature, and reproducing a reported problem |
 | `reliability-engineer` | the server, the every-minute job, messages sent, limits, backups |
 | `reviewer` | the final read of every change to the app before it merges |

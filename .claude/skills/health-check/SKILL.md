@@ -7,7 +7,8 @@ This only reads. It never signs in, signs up or changes anything.
 
 1. WebFetch `https://signup.midwestfc.workers.dev/api/health` and ask for the exact JSON. Healthy means `database`,
    `push_keys` and `stripe` are all `"ok"` and `email_configured` is `true`. `stripe_mode` is `"test"` until the owner
-   goes live; report it if it has changed without a decision.
+   goes live; report it if it has changed without a decision. If `every_minute_job`, `payments` and `messages` are there, they
+   should be `"ok"` too.
 2. WebFetch `https://signup.midwestfc.workers.dev` and confirm that the page loads.
 3. Look at the latest checks on `main`: `gh api repos/klinsmanne/friday-soccer/commits/main/check-runs`.
    This includes the Cloudflare build.

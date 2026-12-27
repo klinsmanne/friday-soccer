@@ -13,10 +13,20 @@ jobs:
     steps:
       - name: Check the status page
         run: |
+          # Core services, checked every hour. A field the site doesn't report yet counts as fine.
+          core='.database == "ok" and .push_keys == "ok" and .stripe == "ok" and .email_configured == true
+            and (.every_minute_job // "ok") == "ok"'
+          # Stuck payments or messages stay on the page for days, so they only fail the run once a day (15:xx UTC).
+          work='(.payments // "ok") == "ok" and (.messages // "ok") == "ok"'
+          rule="$core"
+          if [ "$(date -u +%H)" = 15 ]; then rule="$core and $work"; fi
           for try in 1 2 3; do
             if body=$(curl -fsS --max-time 30 https://signup.midwestfc.workers.dev/api/health) &&
-               echo "$body" | jq -e '.database == "ok" and .push_keys == "ok" and .stripe == "ok" and .email_configured == true' >/dev/null
-            then echo "Healthy"; exit 0; fi
+               echo "$body" | jq -e "$rule" >/dev/null
+            then
+              echo "$body" | jq -e "$work" >/dev/null || echo "::warning::A payment or message needs a look"
+              echo "Healthy"; exit 0
+            fi
             echo "Try $try failed: ${body:-no answer}"
             if [ "$try" -lt 3 ]; then sleep 90; fi
           done

@@ -2,6 +2,7 @@
 
 Live app for a weekly pickup soccer game: real members and, once Stripe is live, real money.
 What the app must do is in `docs/game-rules.md`. If code and that file disagree, ask the owner which is right.
+What makes it good to use is in `docs/product-principles.md`.
 
 ## Commands
 - All checks: `bash scripts/check.sh` (starts its own local Postgres 16; takes about 30 seconds)
@@ -30,3 +31,22 @@ Don't commit secrets, members' names, personal email addresses, live data, or de
 - A bug fix comes with a test that fails without it.
 - If the same approach fails three times, stop and rethink it.
 - Tests decide what passes. Don't loosen one to get a change through; if a test looks wrong, say so.
+
+## The expert team
+The owner is hands-off and has asked for experts to handle each area, so use these agents without being asked. Pick by what the
+change touches, and run them at the same time. A small change needs one; wording or a comment needs none.
+
+| Agent | Use it for |
+|---|---|
+| `security-expert` | sign-in, invitations, permissions, personal data, payments, `schema.sql`, `src/`, workflows |
+| `payments-expert` | anything that can charge, hold or refund money |
+| `product-designer` | anything people see or read |
+| `qa-tester` | a finished feature, and reproducing a reported problem |
+| `reliability-engineer` | the server, the every-minute job, messages sent, limits, backups |
+| `reviewer` | the final read of every change to the app before it merges |
+
+- Tell them the goal and where the change is, not what you expect them to find.
+- They advise and you decide. Check a finding against the code before acting on it, and stop after three rounds.
+- Being an expert doesn't widen what is allowed: the live database, real payments, messages to players and service settings still
+  need the owner's approval.
+- When something slips through, use the `learn` skill.

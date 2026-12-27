@@ -1736,7 +1736,8 @@ begin
   select coalesce(full_name, email) into who from profiles where id = e.user_id;
   perform notify_admins('admin_alert', 'A refund came back',
     'The bank couldn''t accept the ' || fmt_money(e.amount_cents) || ' refund for ' || coalesce(who, 'a former player') ||
-    coalesce(' (' || nullif(replace(p_reason, '_', ' '), '') || ')', '') || '. The money is back in your Stripe balance, so please pay them another way.');
+    coalesce(' (' || nullif(replace(p_reason, '_', ' '), '') || ')', '') || '. The money is back in your Stripe balance, so please pay them another way.' ||
+    case when who is null then ' Their account was deleted. To see who it was, search for ' || coalesce(p_pi, p_refund) || ' in Stripe.' else '' end);
   if e.user_id is not null then
     perform notify(e.user_id, 'refund_failed', 'Your refund didn''t go through',
       'Your bank couldn''t accept the ' || fmt_money(e.amount_cents) || ' refund. The organizer has been told and will pay you back another way.');
@@ -2398,6 +2399,9 @@ language plpgsql security definer set search_path = public as $$
 declare a profiles := require_admin();
 begin
   if p_user = a.id and not p_on then raise exception 'You can''t remove yourself as organizer.'; end if;
+  if p_on and exists (select 1 from profiles where id = p_user and delete_requested_at is not null) then
+    raise exception 'They''re being deleted. Choose "Keep them after all" first.';
+  end if;
   update profiles set is_admin = p_on where id = p_user;
   return jsonb_build_object('ok', true);
 end $$;

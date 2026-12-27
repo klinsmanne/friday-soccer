@@ -86,6 +86,9 @@ select pg_temp.stripe(); select tick_db();
 select pg_temp.check(pg_temp.gone(4), 'once refunded, the every-minute job finishes the deletion');
 select pg_temp.check(count(*) = 2 and count(user_id) = 0 and sum(case kind when 'refunded' then -amount_cents else amount_cents end) = 0,
   'the charge and the refund stay on record, without a name') from payment_events where stripe_ref in ('pi4','ref');
+select refund_failed('ref', 'pi4', 'lost_or_stolen_card');
+select pg_temp.check((select body like '%former player%search for pi4 in Stripe%' from outbox where title = 'A refund came back'),
+  'if the bank sends that refund back later, the organizer can still find out whose it was');
 select pg_temp.check(admin_payments() is not null and admin_board(g) is not null and admin_members() is not null, 'the organizer''s screens still work') from game;
 
 -- An open payment page is closed first, and money paid on it at the last second is given back
@@ -105,6 +108,7 @@ select admin_remove(r, true) from paid6;
 update stripe_tasks set status = 'failed' where registration_id = (select r from paid6);
 select admin_delete_person(pg_temp.u(6)); select tick_db();
 select pg_temp.check(not pg_temp.gone(6), 'a refund that failed is not forgotten');
+select pg_temp.refused($$select admin_set_organizer(pg_temp.u(6), true)$$, 'being deleted', 'someone being deleted cannot be made an organizer');
 select admin_block(pg_temp.u(6), false);
 select pg_temp.check((select delete_requested_at is null and not blocked from profiles where id = pg_temp.u(6)), 'the organizer can change their mind while it waits');
 

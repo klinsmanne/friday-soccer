@@ -310,6 +310,8 @@ try {
   await boss.click('text=Delete for good'); await see(boss, 'kept for 3 years'); await screen(boss, 'delete');
   await boss.click('.modal button:has-text("Delete for good")');
   await see(boss, 'locked out now'); await see(boss, 'Being deleted'); ok('someone who was just refunded is locked out until it is settled');
+  sql(`update registrations set pay_state = 'refunded'; update stripe_tasks set status = 'done'; update outbox set status = 'sent'; select finish_deletions()`);
+  await player.reload(); await see(player, 'Send my code'); ok('a phone signed in to a deleted account goes back to the sign-in screen');
   assert.deepEqual(problems, []); ok('no errors in the browser on any screen, and every screen fits a phone');
   console.log(`\n${passed} browser checks passed`);
 } catch (e) {

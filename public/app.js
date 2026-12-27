@@ -160,6 +160,7 @@ async function rpc(fn, args = {}) {
   if (!r.ok) {
     let m = 'Something went wrong. Please try again.';
     try { m = JSON.parse(text).message || m; } catch {}
+    if (m === 'Please sign in again.') signedOut();     // their account was deleted
     throw new Error(m);
   }
   return text ? JSON.parse(text) : null;
@@ -1306,7 +1307,7 @@ async function adminMembers(shell) {
         if (st === 'approved') buttons.push({ label: `Remove from ${c.name}`, cls: 'secondary', value: ['removed', c.id] });
         else buttons.push({ label: `Approve for ${c.name}`, cls: 'dark', value: ['approved', c.id] });
       });
-      if (!isMe) buttons.push({ label: p.is_admin ? 'Remove as organizer' : 'Make organizer', cls: 'secondary', value: ['org', !p.is_admin] });
+      if (!isMe && !p.deleting) buttons.push({ label: p.is_admin ? 'Remove as organizer' : 'Make organizer', cls: 'secondary', value: ['org', !p.is_admin] });
       if (!isMe && !p.is_admin) buttons.push({ label: p.deleting ? 'Keep them after all' : p.blocked ? 'Unblock' : 'Block', cls: p.blocked ? 'secondary' : 'danger', value: ['block', !p.blocked] });
       buttons.push({ label: 'Change mobile number', cls: 'secondary', value: ['phone'] });
       if (!isMe && !p.is_admin && !p.deleting) buttons.push({ label: 'Delete for good', cls: 'danger', value: ['delete'] });

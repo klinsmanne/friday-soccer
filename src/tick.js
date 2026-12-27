@@ -3,7 +3,7 @@ import { rpc } from './supa.js';
 import { stripe, stripeMode, StripeError } from './stripe.js';
 import { recordPaidSession, EVENTS } from './payments.js';
 import { generateVapidKeys, sendPing } from './push.js';
-import { sendEmails } from './mail.js';
+import { sendEmails, emailHtml } from './mail.js';
 
 let setupDone = false;     // remembered while this server instance stays warm
 let vapidCache = null;
@@ -158,6 +158,12 @@ export async function processTasks(env, limit = 6) {
   return tasks.length;
 }
 
+// What the button in each email says. Anything not listed says "Open the app".
+const BUTTONS = {
+  signups_open: 'Sign up', spot_offered: 'Take my spot', reserved: 'Confirm my spot', offer_expiring: 'Take my spot',
+  motm_vote: 'Vote now', motm_reminder: 'Vote now',
+};
+
 export async function processOutbox(env, connectFn, { limit = 20, maxPushes = 12 } = {}) {
   const items = await rpc(env, 'take_outbox', { p_limit: limit });
   if (!items.length) return 0;
@@ -168,6 +174,7 @@ export async function processOutbox(env, connectFn, { limit = 20, maxPushes = 12
     to: it.email,
     subject: it.title,
     text: `Hi ${it.name || 'there'},\n\n${it.body}\n\nOpen the app: ${site || ''}\n\n— Midwest FC`,
+    html: site ? emailHtml({ name: it.name, title: it.title, body: it.body, button: BUTTONS[it.kind] || 'Open the app', url: site }) : undefined,
   })));
 
   // Push (best effort)

@@ -1,5 +1,9 @@
--- One or more rows in every table, for tests/upgrade.sh. It runs on the version of the database that is on main.
--- Every column that may be empty but holds something in real life has a value here, so losing it is noticed.
+-- Example rows for tests/upgrade.sh, which fails if a table has no row or a column has no value anywhere.
+-- It also runs on the version that is on main, which doesn't have a table or column you are just adding. Put those in an \if, like this:
+--   select to_regclass('public.new_table') is not null as ready \gset
+--   \if :ready
+--   insert into new_table ...;
+--   \endif
 set test.now = '2027-01-04 15:00 America/Chicago';
 set session_replication_role = replica;      -- plain rows only: no account rules, no order of tables to follow
 insert into auth.users (id, email) values ('00000000-0000-0000-0000-000000000001', 'one@example.com'), ('00000000-0000-0000-0000-000000000002', 'two@example.com');
@@ -25,3 +29,14 @@ insert into ideas (user_id, body) values ('00000000-0000-0000-0000-000000000002'
 insert into invites (phone, name, category_ids, token, expires_at) values ('+13125550103', 'Three', '{friday}', 'token-3', clock() + interval '7 days');
 insert into waiver_acceptances (user_id, full_name, email, version, waiver_text)
   values ('00000000-0000-0000-0000-000000000002', 'Two Player', 'two@example.com', 1, 'The first waiver');
+-- Columns that are only filled at some moment in real life
+update settings set last_tick_at = clock(), last_tick_error = 'example';
+update profiles set delete_requested_at = clock() where email = 'two@example.com';
+update games set cancelled_at = clock(), cancel_reason = 'Rain', captured_at = clock(), motm_state = 'closed', motm_closes_at = clock();
+update registrations set paid_at = clock(), reserved_by = 'motm', late_drop_refund = 'pending', hold_expires_at = clock(), offer_started_at = clock(),
+  offer_expires_at = clock(), ended_at = clock(), stripe_check_at = clock();
+update stripe_tasks set session_id = 'cs_1', last_error = 'example', done_at = clock();
+update outbox set taken_at = clock(), sent_at = clock();
+update motm_winners set reserved_game_id = game_id;
+update invites set created_by = '00000000-0000-0000-0000-000000000001', sent_at = clock(), used_at = clock(), used_by = '00000000-0000-0000-0000-000000000002';
+update waiver_acceptances set deleted_at = clock();

@@ -25,12 +25,13 @@ What matters, in this order:
 Who we plan for:
 - A member who has read this code and calls the database directly, to get a spot, a refund or a vote they shouldn't. This is the likeliest one.
 - Someone outside who finds the address, gets a forwarded invitation, or runs a tool that tries every page.
-- Someone holding a member's unlocked phone or email. They can act as that member, but must never become an organizer that way.
+- Someone holding a member's unlocked phone or email. They can act as that member, and nothing more.
+- Someone who gets into an organizer's email. That opens everyone's details, so organizers should use two-step verification for that mailbox.
 - Our own mistakes: a bad release, a leaked key, a request that arrives twice.
 
 What we accept, so don't add steps for players because of it:
 - An organizer can see members' details and is trusted. We keep the list of organizers short.
-- Someone who takes over a member's email can sign in as them. Email codes are the only sign-in, by choice.
+- Someone who takes over an email account can sign in as its owner. Email codes are the only sign-in, by choice.
 - A member can see who else is in their game. That is the point of the list.
 - Someone can photograph a screen or tell a friend the time of a game.
 - We don't defend against a government, or against Cloudflare, Supabase, Stripe, Google or GitHub themselves.

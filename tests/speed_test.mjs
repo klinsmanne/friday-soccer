@@ -1,5 +1,5 @@
 // Opens the app the way a mid-range phone on 4G would and fails if it is slower than docs/product-principles.md allows.
-// The network and processor are slowed down by the browser. Each number is the middle one of three tries.
+// The download limit keeps it that way as the app grows; it is ours, not in that file. The network and processor are slowed down by the browser. Each number is the middle one of three tries.
 // Run with: bash tests/speed.sh
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';

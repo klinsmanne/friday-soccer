@@ -13,8 +13,27 @@ function wrap76(s) {
   return s.replace(/(.{76})/g, '$1\r\n');
 }
 
-export function buildMessage({ from, fromName, to, subject, text, date = new Date() }) {
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// The same message as the plain text, with one button. Everything people typed is escaped, and nothing is loaded from the web.
+export function emailHtml({ name, title, body, button, url }) {
+  const font = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light"></head>
+<body style="margin:0;background:#eef2ec;${font};color:#0f1a13">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border-radius:16px">
+<tr><td style="background:#0d5c32;color:#c8f03c;border-radius:16px 16px 0 0;padding:14px 24px;font-weight:800;letter-spacing:1px">MIDWEST FC</td></tr>
+<tr><td style="padding:24px">
+<h1 style="margin:0 0 12px;font-size:22px;line-height:1.25">${esc(title)}</h1>
+<p style="margin:0 0 20px;font-size:16px;line-height:1.5">Hi ${esc(name || 'there')},<br><br>${esc(body).replace(/\r?\n/g, '<br>')}</p>
+<a href="${esc(url)}" style="display:block;background:#c8f03c;color:#18230a;text-decoration:none;text-align:center;font-weight:700;font-size:17px;padding:15px;border-radius:12px">${esc(button)}</a>
+</td></tr></table></td></tr></table></body></html>`;
+}
+
+export function buildMessage({ from, fromName, to, subject, text, html, date = new Date() }) {
   const id = `${crypto.randomUUID()}@midwestfc`;
+  const part = (type, content) => [`Content-Type: ${type}; charset=UTF-8`, 'Content-Transfer-Encoding: base64', '', wrap76(b64utf8(content))];
+  const edge = `=_${id.slice(0, 36)}`;
   return [
     `From: =?UTF-8?B?${b64utf8(fromName)}?= <${from}>`,
     `To: <${to}>`,
@@ -22,10 +41,8 @@ export function buildMessage({ from, fromName, to, subject, text, date = new Dat
     `Date: ${date.toUTCString().replace('GMT', '+0000')}`,
     `Message-ID: <${id}>`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    wrap76(b64utf8(text)),
+    ...(html ? [`Content-Type: multipart/alternative; boundary="${edge}"`, '',
+      `--${edge}`, ...part('text/plain', text), `--${edge}`, ...part('text/html', html), `--${edge}--`] : part('text/plain', text)),
   ].join('\r\n');
 }
 
@@ -89,8 +106,10 @@ export async function sendEmails(env, connectFn, messages) {
       }
       await send('DATA'); await expect([354], 'DATA');
       await writer.write(enc.encode(buildMessage({ from: user, fromName: 'Midwest FC', ...m }) + '\r\n.\r\n'));
-      await expect([250], 'send');
-      results[i] = { ok: true };
+      const done = await next();
+      if (done.code === 421) throw new Error(`send: ${done.text}`);      // Gmail is ending the connection
+      // A refusal is about this one message, so the others still go out.
+      results[i] = done.code === 250 ? { ok: true } : { ok: false, error: `message refused: ${done.text}` };
     }
     await send('QUIT');
   } catch (e) {

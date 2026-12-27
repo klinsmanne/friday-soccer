@@ -22,6 +22,7 @@
   --danger-bg: #fde8e6;
   --shadow: 0 1px 2px rgba(16, 40, 24, .06), 0 8px 24px rgba(16, 40, 24, .06);
   --radius: 18px;
+  --shirt: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M8.5 2 2 5.5l2 5.5 2.5-1V22h11V10l2.5 1 2-5.5L15.5 2a3.5 3.5 0 0 1-7 0z'/%3E%3C/svg%3E");
   --display: "Barlow Condensed", "Arial Narrow", system-ui, sans-serif;
   --body: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -61,8 +62,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Top bar */
-.top { display: flex; align-items: center; justify-content: space-between; padding: 6px 0 14px; }
-.brand { min-height: 44px; display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 800; font-size: 24px; text-transform: uppercase; letter-spacing: .03em; color: var(--ink); text-decoration: none; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 6px 0 14px; }
+.brand { flex: none; min-height: 44px; display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 800; font-size: 24px; text-transform: uppercase; letter-spacing: .03em; color: var(--ink); text-decoration: none; }
 .brand img { width: 34px; height: 34px; border-radius: 9px; }
 .iconbtn { display: inline-flex; align-items: center; min-height: 44px; border: 0; background: var(--card); color: var(--ink); text-decoration: none; box-shadow: var(--shadow); border-radius: 12px; padding: 9px 13px; font-weight: 600; cursor: pointer; font-size: 14px; }
 
@@ -75,9 +76,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* The game card */
 .game { background: linear-gradient(160deg, var(--pitch) 0%, #0a4426 100%); color: #fff; border: 0; position: relative; overflow: hidden; }
-.game::after { /* faint pitch lines */
-  content: ""; position: absolute; inset: auto -40px -120px auto; width: 260px; height: 260px; border-radius: 50%;
-  border: 2px solid rgba(255,255,255,.08); pointer-events: none;
+.game > * { position: relative; z-index: 1; }
+.game::after { /* part of the centre circle, behind everything */
+  content: ""; position: absolute; z-index: 0; right: -70px; top: -70px; width: 230px; height: 230px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,.1); pointer-events: none;
 }
 .game .kicker { font-family: var(--display); font-weight: 700; letter-spacing: .12em; font-size: 14px; color: var(--lime); text-transform: uppercase; }
 .game h1 { font-size: 42px; line-height: 1; margin: 4px 0 6px; text-transform: uppercase; }
@@ -118,7 +120,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
 ol.names { list-style: none; margin: 0; padding: 0; counter-reset: n; }
 ol.names li { counter-increment: n; display: flex; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
 ol.names li:first-child { border-top: 0; }
-ol.names li::before { content: counter(n); font-family: var(--display); font-weight: 700; color: var(--muted); width: 24px; text-align: right; }
+ol.names li { position: relative; padding-left: 46px; min-height: 48px; }
+ol.names li::before, ol.names li::after { position: absolute; left: 0; width: 34px; height: 34px; }   /* a shirt with their place on the list */
+ol.names li::after { content: ""; background: var(--line); -webkit-mask: var(--shirt) center / contain no-repeat; mask: var(--shirt) center / contain no-repeat; }
+ol.names li::before { content: counter(n); z-index: 1; display: grid; place-items: center; font-family: var(--display); font-weight: 700; font-size: 15px; color: var(--ink); }
+ol.names li.me::after { background: var(--pitch-2); }
+ol.names li.me::before { color: #fff; }
 ol.names li.me { font-weight: 700; }
 .tag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--ok-bg); color: var(--ok); white-space: nowrap; }
 .tag.warn { background: var(--warn-bg); color: var(--warn); }
@@ -207,7 +214,9 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); paddin
 
 /* Midwest FC additions: groups, badges, members */
 .section-title { font-size: 26px; text-transform: uppercase; margin: 22px 2px 10px; display: flex; align-items: center; gap: 8px; }
-.me-line { font-weight: 700; margin: 0 2px 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.me-line { font-weight: 600; font-size: 14px; min-width: 0; display: flex; align-items: center; justify-content: flex-end; }
+.me-line span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me-line .badge { flex: none; }
 .badge { display: inline-block; font-family: var(--display); font-weight: 800; font-size: 12px; letter-spacing: .06em; padding: 2px 7px;
   border-radius: 6px; margin-left: 6px; vertical-align: 2px; background: var(--line); color: var(--ink); line-height: 1.3; }
 .badge.b-fri { background: #0d5c32; color: #c8f03c; }
@@ -288,3 +297,18 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input[type=checkbo
 }
 @media (hover: hover) { .btn:not(:disabled):hover { filter: brightness(1.05); } .linkrow:hover b { text-decoration: underline; } }
 .modal .btn-row { grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); }
+
+/* The spots, as shirts */
+.shirts { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 6px 4px; margin: 4px 0 20px; max-width: 420px; }
+.shirts i { aspect-ratio: 1; min-height: 20px; background: rgba(255, 255, 255, .2); -webkit-mask: var(--shirt) center / contain no-repeat; mask: var(--shirt) center / contain no-repeat; }
+.shirts i.on { background: var(--lime); }
+.shirts i.held { background: rgba(200, 240, 60, .55); }
+.game.empty { padding-bottom: 26px; }
+.card > p:last-child { margin-bottom: 0; }
+.card > h2 + p { margin-top: 0; }
+.card:has(> details:only-child) { padding-top: 8px; padding-bottom: 8px; }
+.section-title:first-of-type { margin-top: 10px; }
+@media (min-width: 900px) { .top { justify-content: flex-start; } }
+.game-block:has(> .game-lists:empty) { grid-template-columns: 1fr; }
+.row-item .who .badge, .row-item .who .tag { overflow: visible; vertical-align: 2px; }
+.game .meta + .status { margin-top: 16px; }

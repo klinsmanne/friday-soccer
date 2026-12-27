@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import { verifyWebhook, stripeMode } from '../src/stripe.js';
 import { generateVapidKeys, vapidAuthHeader } from '../src/push.js';
-import { sendEmails, makeReplyReader, buildMessage } from '../src/mail.js';
+import { sendEmails, makeReplyReader, buildMessage, emailHtml } from '../src/mail.js';
 
+const b64 = (x) => Buffer.from(x).toString('base64');
 let passed = 0;
 const ok = (name) => { passed++; console.log('ok -', name); };
 
@@ -42,7 +43,7 @@ function fakeSmtp(script) {
   let pending = ['220 smtp.gmail.com ESMTP ready\r\n'];
   let waiters = [];
   const push = (s) => { if (waiters.length) waiters.shift()({ value: new TextEncoder().encode(s), done: false }); else pending.push(s); };
-  let inData = false, dataBuf = '';
+  let inData = false, dataBuf = '', answer = '';
   return {
     written,
     connect(addr, opts) {
@@ -52,13 +53,13 @@ function fakeSmtp(script) {
           const s = new TextDecoder().decode(bytes);
           if (inData) {
             dataBuf += s;
-            if (dataBuf.endsWith('\r\n.\r\n')) { written.push({ data: dataBuf }); inData = false; dataBuf = ''; push('250 2.0.0 OK queued\r\n'); }
+            if (dataBuf.endsWith('\r\n.\r\n')) { written.push({ data: dataBuf }); inData = false; dataBuf = ''; push(`${answer}\r\n`); }
             return;
           }
           const line = s.replace(/\r\n$/, '');
           written.push(line);
           const reply = script(line);
-          if (reply === '354') { inData = true; push('354 Go ahead\r\n'); return; }
+          if (reply && reply.startsWith('354')) { inData = true; answer = reply.slice(4) || '250 2.0.0 OK queued'; push('354 Go ahead\r\n'); return; }
           if (reply) push(reply + '\r\n');
         } }) },
         readable: { getReader: () => ({ read: () => pending.length
@@ -96,6 +97,26 @@ function fakeSmtp(script) {
   assert.match(data, /Subject: =\?UTF-8\?B\?/); ok('subject encoded for emoji');
   const bad = await sendEmails({ GMAIL_USER: 'x', GMAIL_APP_PASSWORD: '' }, smtp.connect, [{ to: 'a', subject: 'b', text: 'c' }]);
   assert.equal(bad[0].notConfigured, true); ok('no crash when email is not set up yet');
+}
+
+// --- One refused email must not hold up the rest ---
+{
+  let n = 0;
+  const smtp = fakeSmtp((l) => l.startsWith('EHLO') ? '250 ok' : l === 'AUTH LOGIN' ? '334 x' : l === 'DATA' ? (n++ ? '354' : '354 550 5.7.1 refused')
+    : /^(MAIL|RCPT)/.test(l) ? '250 ok' : l === 'QUIT' ? '221 bye' : l === b64('p') ? '235 ok' : '334 x');
+  const res = await sendEmails({ GMAIL_USER: 'u@x.com', GMAIL_APP_PASSWORD: 'p' }, smtp.connect, ['a', 'b', 'c'].map((x) => ({ to: `${x}@x.com`, subject: 's', text: 't' })));
+  assert.deepEqual(res.map((r) => r.ok), [false, true, true]); ok('email: one refused message does not stop the others');
+}
+
+// --- Emails: plain text and a designed version, with typed text kept as text ---
+{
+  const html = emailHtml({ name: '<img src=x>', title: 'A & B', body: 'Line 1\n<script>x</script>', button: 'Sign up', url: 'https://soccer.example' });
+  assert.ok(!/<img|<script/.test(html) && html.includes('Line 1<br>&lt;script&gt;')); ok('email: typed text stays text');
+  const raw = buildMessage({ from: 'a@x.com', fromName: 'Midwest FC', to: 'p@x.com', subject: 'Hi', text: 'plain ⚽', html });
+  const edge = /boundary="([^"]+)"/.exec(raw)[1];
+  const parts = raw.split(`--${edge}`).slice(1, 3).map((p) => Buffer.from(p.split('\r\n\r\n')[1], 'base64').toString());
+  assert.deepEqual(parts, ['plain ⚽', html]); assert.ok(raw.endsWith(`--${edge}--`)); ok('email: both versions arrive whole');
+  assert.ok(raw.split('\r\n').every((l) => l.length <= 998 && !l.startsWith('.')));
 }
 
 // --- Worker: sign-up creates a correct Stripe checkout ---

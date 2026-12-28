@@ -11,15 +11,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version: 22
+      # Exact versions here and above, so that the same change always gets the same answer. The weekly upkeep moves them, in their own pull request.
       - name: Install the browser used by the checks
         run: |
-          npm install --no-save --no-package-lock playwright@1
+          npm install --no-save --no-package-lock playwright@1.66.1
           npx playwright install --with-deps chromium
       - name: Run every check
         run: bash scripts/check.sh

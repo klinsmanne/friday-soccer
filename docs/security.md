@@ -27,6 +27,7 @@ Who we plan for:
 - Someone outside who finds the address, gets a forwarded invitation, or runs a tool that tries every page.
 - Someone holding a member's unlocked phone or email. They can act as that member, and nothing more.
 - Someone who gets into an organizer's email. That opens everyone's details, so organizers should use two-step verification for that mailbox.
+- Someone who gets into an account that runs the app (GitHub, Cloudflare, Supabase, Stripe, the game's Gmail). Those need two-step verification or a passkey too.
 - Our own mistakes: a bad release, a leaked key, a request that arrives twice.
 
 What we accept, so don't add steps for players because of it:
@@ -52,18 +53,19 @@ see it, or leave it out.
 8. **The server only calls known addresses:** Supabase, Stripe, Gmail and the browser push services in `src/push.js`.
 9. **Escape everything on screen** with `esc()`. The page policy in `public/_headers` blocks inline scripts, so use `addEventListener` or `.onclick`, never `onclick="…"`. A new outside service must be added to that policy.
 10. **Errors shown to visitors are generic.** Details go to the Cloudflare log.
-11. **No secrets, member names or personal emails in the repo.** Keys live in Cloudflare only.
+11. **No secrets, member names or personal emails in the repo.** Keys live in Cloudflare only, never in a chat, a file or a preview.
 12. **A phone keeps the last home screen** (`fs_home`), so the app opens without signal. Signing out, or in as someone else, must clear it. The service worker never saves anything under `/api`.
 13. **Delete a person only with `admin_delete_person()`,** never by hand in Supabase. It waits until their money is settled and keeps the
    waiver they accepted. A new table that holds something about a person must be emptied by it too (a foreign key with `on delete cascade`).
 
 ## Checks
+`node tests/guardrails_test.mjs` looks through every file for keys, real email addresses and phone numbers, and live values in previews.
 `bash tests/security.sh` runs the database and server security checks. It needs the local Postgres used by `tests/run.sh`.
 `bash tests/attacks.sh` attacks a local copy: a stranger calls every function, requests race each other, and scripts are hidden in typed text.
 When you find a new way in, add it there or to `tests/security_test.sql`.
 
-After a database update, check on the live database that visitors can execute only `public_config()`. Always run the whole `schema.sql`:
+After a database update, check on the live database that visitors can execute only `public_config()` and `invite_status()`. Always run the whole `schema.sql`:
 the permissions block at its end is what keeps new functions private.
 
 ## Reporting a problem
-Tell the organizer privately. Please don't open a public issue.
+See `SECURITY.md`.

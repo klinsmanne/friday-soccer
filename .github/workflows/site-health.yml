@@ -1,34 +1,56 @@
-# Asks the live site every hour whether its services work. A failed run makes GitHub email the owner.
+# Asks the live site whether its services work. A failed run makes GitHub email the owner.
+# GitHub starts scheduled runs late and skips many (on 2026-12-27 an hourly one ran every 4 to 9 hours), so this asks for
+# far more than it needs and is only a second pair of eyes: never count on it to notice an outage quickly.
 # Free: this repository is public. It only reads the status page and uses no secrets.
 name: Site health
 on:
   schedule:
-    - cron: "23 * * * *"
+    - cron: "3,13,23,33,43,53 * * * *"
+    - cron: "38 15 * * *"      # once a day, also payments and messages
+  push:
+    branches: [main]           # a release is when the site is most likely to break, and this isn't delayed
   workflow_dispatch:
-permissions: {}
+permissions:
+  checks: read                 # to see whether Cloudflare has put a release live
+concurrency:
+  group: site-health-${{ github.event_name }}-${{ github.event.schedule }}
 jobs:
   site-health:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      - name: Check the status page
+      - name: Wait until Cloudflare has put the release live
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Core services, checked every hour. A field the site doesn't report yet counts as fine.
-          core='.database == "ok" and .push_keys == "ok" and .stripe == "ok" and .email_configured == true
-            and (.every_minute_job // "ok") == "ok"'
-          # Stuck payments or messages stay on the page for days, so they only fail the run once a day (15:xx UTC).
+          for try in $(seq 30); do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
+              --jq '.check_runs[] | select(.name == "Workers Builds: signup") | .conclusion // empty') || result=""
+            if [ "$result" = success ]; then sleep 35; exit 0; fi      # the status page remembers its answer for 30 seconds
+            if [ -n "$result" ]; then break; fi
+            sleep 20
+          done
+          echo "::error::Cloudflare did not put this release live (${result:-no answer after 10 minutes}). The site still runs the version before it."
+          exit 1
+      - name: Check the status page
+        env:
+          DAILY: ${{ github.event.schedule == '38 15 * * *' }}
+        run: |
+          # The site answers 200 when everything players need works, and 503 when something doesn't (src/worker.js).
+          # Stuck payments or messages stay on the page for days, so they only fail the daily run.
           work='(.payments // "ok") == "ok" and (.messages // "ok") == "ok"'
-          rule="$core"
-          if [ "$(date -u +%H)" = 15 ]; then rule="$core and $work"; fi
           for try in 1 2 3; do
-            if body=$(curl -fsS --max-time 30 https://signup.midwestfc.workers.dev/api/health) &&
-               echo "$body" | jq -e "$rule" >/dev/null
-            then
-              echo "$body" | jq -e "$work" >/dev/null || echo "::warning::A payment or message needs a look"
-              echo "Healthy"; exit 0
+            rm -f body
+            curl -fsS --max-time 30 https://signup.midwestfc.workers.dev/ | grep -q 'id="app"' && page=ok || page="not loading"
+            code=$(curl -sS --max-time 30 -o body -w '%{http_code}' https://signup.midwestfc.workers.dev/api/health) || code="no answer"
+            if [ "$page" = ok ] && [ "$code" = 200 ] && jq -e '.database == "ok" and (.every_minute_job // "ok") == "ok"' body >/dev/null; then
+              if jq -e "$work" body >/dev/null; then echo "Healthy"; exit 0; fi
+              echo "::warning::A payment or message needs a look"
+              if [ "$DAILY" != true ]; then exit 0; fi
             fi
-            echo "Try $try failed: ${body:-no answer}"
+            echo "Try $try: status page $code, home page $page"; cat body 2>/dev/null || true; echo
             if [ "$try" -lt 3 ]; then sleep 90; fi
           done
-          echo "::error::The live site is not healthy"
+          echo "::error::The live site is not healthy, or a payment or message needs a look"
           exit 1

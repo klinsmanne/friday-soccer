@@ -271,4 +271,31 @@ function fakeSmtp(script) {
   assert.equal(called('session_closed').length, 0); ok('a page that can still be paid is not treated as closed');
 }
 
+{ // The status page: 503 when players are affected, so an uptime monitor notices without reading the page
+  const { default: worker } = await import('../src/worker.js');
+  const env = { SUPABASE_URL: 'https://db.example', SUPABASE_SERVICE_KEY: 'sb_secret_x', STRIPE_SECRET_KEY: 'sk_test_x', SITE_URL: 'https://soccer.example',
+    GMAIL_USER: 'club@example.com', GMAIL_APP_PASSWORD: 'x' };
+  const realFetch = globalThis.fetch, realNow = Date.now, log = console.error; console.error = () => {};
+  let later = 0; Date.now = () => realNow() + later;
+  const status = async (broken, report = {}, e = env) => {
+    later += 60000;   // past the page's short memory
+    globalThis.fetch = async (u) => {
+      u = String(u);
+      if (broken && u.includes(broken)) return new Response('{"message":"down"}', { status: 500 });
+      if (u.endsWith('/rpc/health_report')) return new Response(JSON.stringify({ last_run_seconds: 20, last_run_ok: true, webhook_ok: true, ...report }));
+      return new Response(u.endsWith('/rpc/get_secret') ? '"{}"' : '{}');
+    };
+    const ask = () => worker.fetch(new Request('https://soccer.example/api/health', { method: 'HEAD' }), e, { waitUntil() {} });
+    const first = (await ask()).status;
+    assert.equal((await ask()).status, first);   // the remembered answer says the same
+    return first;
+  };
+  assert.equal(await status(), 200); ok('status page: 200 when everything works');
+  assert.equal(await status('db.example'), 503); assert.equal(await status('api.stripe.com'), 503);
+  assert.equal(await status(null, { last_run_seconds: 900 }), 503); assert.equal(await status(null, {}, { ...env, GMAIL_APP_PASSWORD: '' }), 503);
+  ok('status page: 503 when the database, Stripe, the every-minute job or email is down');
+  assert.equal(await status(null, { failed_payments: 1, failed_messages: 1 }), 200); ok('status page: one stuck payment or message is not an outage');
+  globalThis.fetch = realFetch; Date.now = realNow; console.error = log;
+}
+
 console.log(`\n${passed} server checks passed`);

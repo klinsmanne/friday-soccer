@@ -134,7 +134,7 @@ export default {
       }
       if (path === '/api/health') {
         // Shows whether each connected service works (never shows any keys). Details of a failure go to the log only.
-        if (healthCache && Date.now() - healthCache.at < 30000) return json(healthCache.data);
+        if (healthCache && Date.now() - healthCache.at < 30000) return json(healthCache.data, healthCache.status);
         const check = async (fn) => {
           try { await fn(); return 'ok'; }
           catch (e) { console.error('health', String(e.message || e)); return 'not working (see the Cloudflare log)'; }
@@ -157,8 +157,11 @@ export default {
           email_configured: Boolean(env.GMAIL_USER && env.GMAIL_APP_PASSWORD),
           site_url: siteUrl(env),
         };
-        healthCache = { at: Date.now(), data };
-        return json(data);
+        // Anything players can't do without makes this a 503, so any uptime monitor notices without reading the page.
+        // A payment or message that needs a look is for the organizer and doesn't mean that the site is down.
+        const up = [data.database, data.push_keys, data.stripe, data.every_minute_job || 'ok'].every((x) => x === 'ok') && data.email_configured;
+        healthCache = { at: Date.now(), data, status: up ? 200 : 503 };
+        return json(data, healthCache.status);
       }
       if (path === '/api/calendar') {
         const file = calendarFile(url.searchParams, siteUrl(env) || url.origin);

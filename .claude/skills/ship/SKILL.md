@@ -18,6 +18,17 @@ Merging to `main` puts the change in front of players within a minute or two.
 3. If the code needs a database change, confirm it is already live (`db-change` skill). If not, stop.
 4. Avoid Monday 1:30 to 3:00 PM, Thursday 7:30 to 8:30 PM and Friday 7:00 PM to midnight Central when a game is
    scheduled, unless you are fixing something broken.
-5. Merge once the checks on the pull request are green and the owner's approval covers it.
-6. Follow the `health-check` skill. If the site is worse than before, revert the merge first and investigate second.
+5. Look at `/api/health` just before merging, so that you can tell afterwards what the change did.
+   Then merge once the checks on the pull request are green and the owner's approval covers it.
+6. Follow the `health-check` skill. If the site is worse than before, undo first and investigate second.
+   If the release contained a security or payment fix, undoing it either way brings the old problem back, so ask that expert first.
+   - On a new branch from `main`, `git revert <merge commit>`, open a pull request and merge it when the checks
+     pass. Say what broke, unless it is a security problem: then write only "undoing" and the number until the site is safe.
+     That takes about five minutes. An exact revert needs no review. Unless the owner already said that you may undo this
+     release, ask them right away on a card, and prepare it while you wait.
+   - If players can't use the app right now, tell the owner the faster way too: Cloudflare dashboard, the `signup` Worker,
+     Deployments, roll back to the version before. `main` still holds the bad version, so revert it too before anything else merges.
+   - Neither one changes the database back. If the older code can't work with the newer database, fix forward instead.
+     If `supabase/schema.sql` was already applied, keep the applied version of that file in the revert. Otherwise the next database
+     change would quietly put the old rules back.
 7. If anything went wrong on the way, use the `learn` skill.

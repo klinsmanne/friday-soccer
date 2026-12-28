@@ -8,6 +8,7 @@ bash scripts/local-db.sh
 logs="$(mktemp -d)"; trap 'rm -rf "$logs"' EXIT
 names=(); pids=()
 part() { names+=("$1"); "${@:2}" >"$logs/$1" 2>&1 & pids+=($!); }
+part guardrails node tests/guardrails_test.mjs
 part rules bash tests/run.sh
 part upgrade bash tests/upgrade.sh
 part server node --import ./tests/cf-stub.mjs tests/server_test.mjs

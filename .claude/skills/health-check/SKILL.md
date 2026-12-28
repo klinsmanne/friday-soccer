@@ -12,7 +12,8 @@ This only reads. It never signs in, signs up or changes anything.
    something players need isn't working, so a fetch that fails with 503 is itself the finding.
 2. WebFetch `https://signup.midwestfc.workers.dev` and confirm that the page loads.
 3. Look at the latest checks on `main`: `gh api repos/klinsmanne/friday-soccer/commits/main/check-runs`.
-   This includes the Cloudflare build.
+   This includes the Cloudflare build. Then look for outages since the last check:
+   `gh api 'repos/klinsmanne/friday-soccer/actions/workflows/site-health.yml/runs?status=failure&per_page=5'`.
 4. If something is wrong, fetch it again a minute later before calling it broken. Then find the likely cause:
    what changed last, which service the message names, and what players can't do right now.
 

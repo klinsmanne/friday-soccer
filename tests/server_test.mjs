@@ -294,7 +294,13 @@ function fakeSmtp(script) {
   assert.equal(await status('db.example'), 503); assert.equal(await status('api.stripe.com'), 503);
   assert.equal(await status(null, { last_run_seconds: 900 }), 503); assert.equal(await status(null, {}, { ...env, GMAIL_APP_PASSWORD: '' }), 503);
   ok('status page: 503 when the database, Stripe, the every-minute job or email is down');
-  assert.equal(await status(null, { failed_payments: 1, failed_messages: 1 }), 200); ok('status page: one stuck payment or message is not an outage');
+  assert.equal(await status(null, { failed_payments: 1, failed_messages: 1, last_run_ok: false }), 200); ok('status page: a stuck payment or message, or an error in the job, is not an outage');
+  later += 60000;
+  let slips = 1;
+  globalThis.fetch = async (u) => String(u).includes('api.stripe.com') && slips-- > 0 ? new Response('{}', { status: 500 })
+    : new Response(String(u).endsWith('/rpc/get_secret') ? '"{}"' : '{"last_run_seconds":20,"last_run_ok":true}');
+  assert.equal((await worker.fetch(new Request('https://soccer.example/api/health'), env, { waitUntil() {} })).status, 200);
+  assert.equal(slips, -1); ok('status page: one slow answer is not an outage');
   globalThis.fetch = realFetch; Date.now = realNow; console.error = log;
 }
 

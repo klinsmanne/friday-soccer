@@ -32,3 +32,4 @@ Merging to `main` puts the change in front of players within a minute or two.
      If `supabase/schema.sql` was already applied, keep the applied version of that file in the revert. Otherwise the next database
      change would quietly put the old rules back.
 7. If anything went wrong on the way, use the `learn` skill.
+8. If the release changed something the owner's case-study page shows or says, follow the `case-study` skill once the site is healthy.

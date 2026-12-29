@@ -913,23 +913,37 @@ async function enablePush() {
 
 // ---------- history ----------
 const renderHistory = () => showPage('my_history', historyHtml);
+// What a game cost, in one line. Someone can sign up for a game more than once, so this adds up all their sign-ups for it.
+const MONEY_LINE = {
+  captured: (x) => `Paid ${x}`, authorized: (x) => `${x} on hold, not charged yet`, refund_pending: (x) => `${x} is being returned`,
+  refunded: (x) => `${x} refunded`, refund_failed: (x) => `${x} refund came back. The organizer will pay you another way.`, released: () => 'Not charged',
+};
+function moneyLines(regs) {
+  const sums = {};
+  for (const r of regs) if (MONEY_LINE[r.pay_state]) sums[r.pay_state] = (sums[r.pay_state] || 0) + (r.amount_cents || 0);
+  const kinds = Object.keys(MONEY_LINE).filter((k) => k in sums && (k !== 'released' || Object.keys(sums).length === 1));
+  return kinds.map((k) => MONEY_LINE[k](money(sums[k])));
+}
 function historyHtml(d) {
-  const label = { confirmed: 'Played', dropped: 'Dropped', removed: 'Removed', cancelled: 'Cancelled', expired: 'Not completed', holding: 'Paying', offered: 'Offered', waitlisted: 'Waitlist' };
+  const label = { confirmed: 'Played', dropped: 'Dropped out', removed: 'Removed', cancelled: 'Cancelled', expired: 'Not completed', holding: 'Paying', offered: 'Offered', waitlisted: 'Waitlist' };
   const kind = { authorized: 'Card hold', charged: 'Charged', captured: 'Charged', released: 'Hold released', refunded: 'Refunded', refund_failed: 'Refund came back' };
+  const games = Object.values(d.games.reduce((all, x) => { const k = `g${x.kickoff_at} ${x.category}`; (all[k] = all[k] || []).push(x); return all; }, {}));
   return `${topBar()}
     <h1 class="section-title">My games and payments</h1>
-    <section class="card"><h2>Games</h2>
-      ${d.games.length ? `<table class="simple"><tr><th>Game</th><th>Status</th></tr>${d.games.map((x) => `<tr><td>${esc(dayOf(x.kickoff_at))}<br><span class="muted small">${esc(x.category)}</span></td>
-        <td>${x.cancelled ? '<span class="tag grey">Game cancelled</span>' : `<span class="tag ${x.status === 'confirmed' ? '' : 'grey'}">${esc(x.status === 'confirmed' && new Date(x.kickoff_at) > Date.now() ? 'Signed up' : label[x.status] || x.status)}</span>`}</td></tr>`).join('')}</table>`
-        : '<p class="muted">No games yet.</p>'}
+    <section class="card">
+      ${games.length ? games.map((regs) => {
+    const x = regs.find((r) => r.status === 'confirmed') || regs[0];      // newest first
+    const status = x.cancelled ? 'Game cancelled' : x.status === 'confirmed' && new Date(x.kickoff_at) > Date.now() ? 'Signed up' : label[x.status] || x.status;
+    return `<div class="row-item"><div class="who"><b>${esc(dayOf(x.kickoff_at))}</b><span>${esc(x.category)}</span>
+          ${moneyLines(regs).map((t) => `<span class="wrap paid-line">${esc(t)}</span>`).join('')}</div>
+        <span class="tag ${x.status === 'confirmed' && !x.cancelled ? '' : 'grey'}">${esc(status)}</span></div>`;
+  }).join('') : '<p class="muted">No games yet.</p>'}
     </section>
-    <section class="card"><h2>Payments</h2>
-      ${d.payments.length ? `<table class="simple"><tr><th>Date</th><th>What</th><th>Amount</th></tr>${d.payments.map((p) => `<tr>
+    ${d.payments.length ? `<section class="card"><details><summary>All card activity</summary>
+      <p class="muted small">A "card hold" isn't a charge. It becomes one at the drop deadline, or is released if you drop out before it.</p>
+      <table class="simple"><tr><th>Date</th><th>What</th><th>Amount</th></tr>${d.payments.map((p) => `<tr>
         <td>${esc(dayOf(p.created_at))}</td><td>${esc(kind[p.kind] || p.kind)}${p.kickoff_at ? `<br><span class="muted small">for ${esc(dayOf(p.kickoff_at))}</span>` : ''}</td>
-        <td>${['released', 'refunded'].includes(p.kind) ? '−' : ''}${money(p.amount_cents)}</td></tr>`).join('')}</table>`
-        : '<p class="muted">No payments yet.</p>'}
-      <p class="muted small">A "card hold" isn't a charge yet; it becomes one at the drop deadline or is released if you drop.</p>
-    </section>`;
+        <td>${['released', 'refunded'].includes(p.kind) ? '−' : ''}${money(p.amount_cents)}</td></tr>`).join('')}</table></details></section>` : ''}`;
 }
 
 // ---------- ideas for the app ----------

@@ -918,24 +918,33 @@ const MONEY_LINE = {
   captured: (x, n) => `Paid ${x}${n > 1 ? ` in ${n} payments` : ''}`, authorized: (x) => `${x} on hold, not charged yet`, refund_pending: (x) => `${x} is being returned`,
   refunded: (x) => `${x} refunded`, refund_failed: (x) => `${x} refund came back. The organizer will pay you another way.`, released: () => 'Not charged',
 };
-function moneyLines(regs) {
+function moneyLines(regs, payments) {
   const sums = {};
   for (const r of regs) if (MONEY_LINE[r.pay_state]) sums[r.pay_state] = (sums[r.pay_state] || 0) + (r.amount_cents || 0);
   const kinds = Object.keys(MONEY_LINE).filter((k) => k in sums && (k !== 'released' || Object.keys(sums).length === 1));
-  return kinds.map((k) => MONEY_LINE[k](money(sums[k]), regs.filter((r) => r.pay_state === k).length));
+  // Someone who dropped late and signed up again has one payment that counts and an earlier one going back.
+  const kept = 'captured' in sums || 'authorized' in sums;
+  const lines = kinds.map((k) => (kept && k.startsWith('refund') ? 'Another ' : '') + MONEY_LINE[k](money(sums[k]), regs.filter((r) => r.pay_state === k).length));
+  // Paying twice for one sign-up isn't in pay_state, only in the card activity.
+  const sign = { charged: 1, captured: 1, refunded: -1, refund_failed: 1 };
+  const extra = payments.reduce((n, p) => n + (sign[p.kind] || 0) * p.amount_cents, 0) - (sums.captured || 0) - (sums.refund_pending || 0) - (sums.refund_failed || 0);
+  return extra > 0 ? [...lines, `You paid ${money(extra)} extra. It's owed back to you.`] : lines;
 }
 function historyHtml(d) {
-  const label = { confirmed: 'Played', dropped: 'Dropped out', removed: 'Removed', cancelled: 'Cancelled', expired: 'Not completed', holding: 'Paying', offered: 'Offered', waitlisted: 'Waitlist' };
+  const label = { confirmed: 'Played', dropped: 'Dropped out', removed: 'Removed', cancelled: 'Not completed', expired: 'Not completed', holding: 'Paying', offered: 'Offered', waitlisted: 'Waitlist' };
   const kind = { authorized: 'Card hold', charged: 'Charged', captured: 'Charged', released: 'Hold released', refunded: 'Refunded', refund_failed: 'Refund came back' };
   const games = Object.values(d.games.reduce((all, x) => { const k = `g${x.kickoff_at} ${x.category}`; (all[k] = all[k] || []).push(x); return all; }, {}));
   return `${topBar()}
     <h1 class="section-title">My games and payments</h1>
     <section class="card">
       ${games.length ? games.map((regs) => {
-    const x = regs.find((r) => r.status === 'confirmed') || regs[0];      // newest first
+    const x = regs.find((r) => r.status === 'confirmed') || regs.find((r) => r.pay_state !== 'none') || regs[0];      // newest first
+    // Card activity has the kickoff but not the group, so two games at the same time can't be told apart.
+    const alone = games.filter((g) => g[0].kickoff_at === x.kickoff_at).length === 1;
+    const activity = alone ? d.payments.filter((p) => p.kickoff_at === x.kickoff_at) : [];
     const status = x.cancelled ? 'Game cancelled' : x.status === 'confirmed' && new Date(x.kickoff_at) > Date.now() ? 'Signed up' : label[x.status] || x.status;
     return `<div class="row-item"><div class="who"><b>${esc(dayOf(x.kickoff_at))}</b><span>${esc(x.category)}</span>
-          ${moneyLines(regs).map((t) => `<span class="wrap paid-line">${esc(t)}</span>`).join('')}</div>
+          ${moneyLines(regs, activity).map((t) => `<span class="wrap paid-line">${esc(t)}</span>`).join('')}</div>
         <span class="tag ${x.status === 'confirmed' && !x.cancelled ? '' : 'grey'}">${esc(status)}</span></div>`;
   }).join('') : '<p class="muted">No games yet.</p>'}
     </section>

@@ -221,14 +221,22 @@ try {
     reg('9-19', 'confirmed', 'captured'), reg('9-19', 'dropped', 'captured'),        // dropped late and paid twice
     reg('9-12', 'cancelled', 'released', { cancelled: true }), reg('9-05', 'cancelled', 'refund_pending', { cancelled: true }),
     reg('8-29', 'removed', 'refunded'), reg('8-22', 'dropped', 'refund_failed'), reg('8-15', 'confirmed', 'manual', { amount_cents: 0 }),
+    reg('8-08', 'confirmed', 'captured'), reg('8-08', 'dropped', 'refunded'),        // dropped late, signed up again, got the first payment back
+    reg('8-01', 'confirmed', 'captured'),                                            // paid twice for one spot, and the bank sent the refund back
+    reg('7-25', 'cancelled', 'none'), reg('7-25', 'dropped', 'captured'),            // dropped late, then backed out of paying again
   ], payments: [
+    ...['refund_failed', 'refunded', 'charged', 'charged'].map((kind) => ({ created_at: '2026-07-30T19:00:00Z', kind, amount_cents: 805, kickoff_at: '2026-08-01T03:00:00Z' })),
+    ...['refunded', 'charged', 'charged'].map((kind) => ({ created_at: '2026-08-07T19:00:00Z', kind, amount_cents: 805, kickoff_at: '2026-08-08T03:00:00Z' })),
     { created_at: '2026-09-25T01:00:00Z', kind: 'captured', amount_cents: 805, kickoff_at: '2026-09-26T03:00:00Z' }, { created_at: '2026-09-21T19:00:00Z', kind: 'authorized', amount_cents: 805, kickoff_at: '2026-09-26T03:00:00Z' }] } }));
   await goto(player, '#/'); await goto(player, '#/history'); await see(player, 'Dropped out');
   assert.deepEqual((await player.locator('.row-item').allInnerTexts()).map((x) => x.replace(/\s*\n+\s*/g, ' | ')), [
     'Fri, Sep 25 | Friday Games | Paid $8.05 | Played', 'Fri, Sep 18 | Friday Games | Paid $16.10 in 2 payments | Played',
     'Fri, Sep 11 | Friday Games | Not charged | Game cancelled', 'Fri, Sep 4 | Friday Games | $8.05 is being returned | Game cancelled',
     'Fri, Aug 28 | Friday Games | $8.05 refunded | Removed', 'Fri, Aug 21 | Friday Games | $8.05 refund came back. The organizer will pay you another way. | Dropped out',
-    'Fri, Aug 14 | Friday Games | Played']);
+    'Fri, Aug 14 | Friday Games | Played',
+    'Fri, Aug 7 | Friday Games | Paid $8.05 | Another $8.05 refunded | Played',
+    'Fri, Jul 31 | Friday Games | Paid $8.05 | You paid $8.05 extra. It\'s owed back to you. | Played',
+    'Fri, Jul 24 | Friday Games | Paid $8.05 | Dropped out']);
   await screen(player, 'history-many'); await player.unroute('**/rpc/my_history'); ok('each game is one line that says what it cost');
 
   // Losing the connection

@@ -249,7 +249,9 @@ function showTabs(page) {
 }
 
 // Refunds, privacy and how to reach us. People need this before they sign in or pay, so it is a page of its own.
-const FOOT = '<p class="center small muted"><a href="/privacy">Privacy, refunds and contact</a></p>';
+const FOOT = '<p class="center small muted"><a class="foot-link" href="/privacy">Privacy, refunds and contact</a></p>';
+// For every screen where someone can be stuck and only the organizer can help.
+const ASK = '<p class="center small"><a class="linkbtn foot-link" href="mailto:ackerman.elitesoccer@gmail.com">Questions? Email the organizer</a></p>';
 
 function topBar(right = '') {
   return `<header class="top"><a class="brand" href="#/"><img src="/icons/icon-192.png" alt="">Midwest FC</a>${right}</header>`;
@@ -279,7 +281,7 @@ async function renderInvited() {
 function renderBadInvite(state) {
   const [title, text] = BAD_INVITE[state] || BAD_INVITE.unknown;
   app.innerHTML = `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>${esc(title)}</h1><p class="muted">${esc(text)}</p></div>
-    <section class="card"><button class="btn" id="in">${S.session ? 'Continue' : 'Sign in'}</button></section>`;
+    <section class="card"><button class="btn" id="in">${S.session ? 'Continue' : 'Sign in'}</button></section>${ASK}`;
   document.getElementById('in').onclick = () => { S.home = null; route(); };
 }
 
@@ -289,7 +291,7 @@ function renderInviteOnly() {
   app.innerHTML = `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>${declined ? 'Not approved' : 'You need an invitation'}</h1></div>
     <section class="card center"><p>${declined ? 'Your request to join wasn\'t approved. If you think that\'s a mistake, contact the organizer.'
       : 'Midwest FC is invite-only. Ask the organizer to invite your mobile number, then open the personal link they send you.'}</p>
-      <p class="muted small">Signed in as ${esc(S.home.me.email)}</p><button class="btn secondary" id="out">Sign out</button></section>`;
+      <p class="muted small">Signed in as ${esc(S.home.me.email)}</p><button class="btn secondary" id="out">Sign out</button></section>${ASK}`;
   document.getElementById('out').onclick = signOut;
 }
 
@@ -377,7 +379,7 @@ function renderProfile(first) {
   const updating = first && !joining && me.full_name;   // a member who only has to accept a new waiver
   const requestable = first ? [] : h.memberships.filter((m) => !['pending', 'approved'].includes(m.status));
   const statusText = { approved: 'Member', pending: 'Waiting for approval', declined: 'Not approved', removed: 'Removed' };
-  app.innerHTML = `${first ? '' : topBar('<a class="iconbtn" href="#/">Done</a>')}
+  app.innerHTML = `${first ? '' : topBar(h.sections.length ? '' : '<a class="iconbtn" href="#/">Back</a>')}
     ${first ? `<div class="hero"><img src="/icons/icon-192.png" alt=""><h1>${updating ? 'One quick thing' : 'Join Midwest FC'}</h1>
       <p class="muted">${updating ? 'Our waiver has changed. Please read it and accept it to carry on.' : 'Tell us who you are.'}${joining ? ' The organizer approves new players, and we\'ll email you when you\'re in.' : ''}</p></div>` : ''}
     <form class="card" id="f">
@@ -465,7 +467,7 @@ function renderPending() {
         : '<p>There are no game groups right now.</p>'}
       <a class="btn secondary" href="#/profile" style="margin-top:8px">View my profile</a>
     </section>
-    <p class="center small"><button class="linkbtn muted" id="out">Sign out</button></p>`;
+    ${ASK}<p class="center small"><button class="linkbtn muted" id="out">Sign out</button></p>`;
   document.getElementById('out').onclick = signOut;
   clearInterval(S.poll); clearInterval(S.refreshTimer);
   S.refreshTimer = setInterval(() => { if (!document.hidden) { S.home = null; route(); } }, 60000);
@@ -536,15 +538,32 @@ function chargeTerms(g) {
 // The time limit depends on when the spot opens, so don't promise one of the two.
 const OFFER_TIME = '2 hours, or 30 minutes close to kickoff';
 
+// What a cancelled game means for the money of someone who paid. The same promise as the message in admin_cancel_game.
+const MONEY_BACK = {
+  refund_pending: 'Your payment is being returned automatically.',
+  released: 'The hold on your card was released, so you weren\'t charged.',
+  refunded: 'Your payment was refunded. It can take 5–10 business days to show up.',
+  refund_failed: 'Your bank couldn\'t accept the refund. The organizer will pay you back another way.',
+};
+
 function actionHtml(v, me) {
   const g = v.game, my = v.my, price = money(g.price_cents), gid = g.id, free = !g.price_cents;
   const active = my && ['holding', 'confirmed', 'waitlisted', 'offered'].includes(my.status) ? my : null;
   const full = g.spots_taken >= g.max_players;
   const terms = free ? '' : `<div class="sub">${chargeTerms(g)}</div>`;
   const btn = (act, label, cls = '') => `<button class="btn ${cls}" data-act="${act}" data-game="${gid}">${label}</button>`;
+  // The time first, then how long that is: a countdown alone makes people do sums.
+  const until = (iso, pauses) => {
+    const ms = new Date(iso) - Date.now() - (S.skew || 0), quiet = inQuietNow();
+    return `<div class="sub">${free ? 'Take it' : 'Pay'} by <b>${esc(whenDay(iso))}</b>${quiet ? (pauses ? ' (clock paused overnight)' : '')
+      : g.phase === 'open' && ms < 864e5 ? ` <span class="nowrap">(<b class="countdown" data-until="${iso}">${remaining(iso)}</b> left)</span>` : ''} or it goes to the next person.</div>`;
+  };
   const link = (act, label) => `<div class="center"><button class="linkbtn" data-act="${act}" data-game="${gid}">${label}</button></div>`;
 
-  if (g.phase === 'cancelled') return `<div class="status off">Game cancelled${g.cancel_reason ? `<small>${esc(g.cancel_reason)}</small>` : ''}</div>`;
+  if (g.phase === 'cancelled') {
+    const back = my && MONEY_BACK[my.pay_state];
+    return `<div class="status off">Game cancelled${g.cancel_reason ? `<small>${esc(g.cancel_reason)}</small>` : ''}${back ? `<small><b>${back}</b></small>` : ''}</div>`;
+  }
   if (active && active.status === 'confirmed') {
     const held = active.pay_state === 'authorized';
     return `<div class="status in">You're in ✓<small>${active.is_manual ? 'Added by the organizer' :
@@ -559,17 +578,14 @@ function actionHtml(v, me) {
   }
   if (active && active.status === 'offered' && active.reserved_by) {
     const why = active.reserved_by === 'motm' ? '🏆 Your MOTM spot' : active.reserved_by === 'card' ? 'Please pay again' : 'Spot saved for you';
-    const live = g.phase === 'open' && !inQuietNow();
     return `<div class="status reserved">${why}<small>${active.reserved_by === 'motm' ? 'You won Man of the Match — pay to confirm' : active.reserved_by === 'card' ? 'The hold on your card ran out, so you haven\'t paid yet' : 'The organizer saved it — pay to confirm'}</small></div>
-      ${btn('pay', `Pay ${price} to confirm`)}
-      <div class="sub">${live ? `Pay within <b class="countdown" data-until="${active.offer_expires_at}">${remaining(active.offer_expires_at)}</b>`
-        : `Pay by <b>${esc(whenDay(active.offer_expires_at))}</b>`} or it goes to the next person.</div>${terms}
+      ${until(active.offer_expires_at)}
+      ${btn('pay', `Pay ${price} to confirm`)}${terms}
       ${link('drop', 'I can\'t make it — release my spot')}`;
   }
   if (active && active.status === 'offered') {
-    return `${btn('pay', free ? 'Spot available — take it' : `Spot available — pay ${price}`)}
-      <div class="sub">${inQuietNow() ? `Pay by <b>${whenOf(active.offer_expires_at)}</b> (clock paused overnight)`
-        : `Pay within <b class="countdown" data-until="${active.offer_expires_at}">${remaining(active.offer_expires_at)}</b> or it goes to the next person`}</div>${terms}
+    return `${until(active.offer_expires_at, true)}
+      ${btn('pay', free ? 'Take my spot' : `Take my spot · ${price}`)}${terms}
       ${link('drop', 'No thanks, give it to the next person')}`;
   }
   if (active && active.status === 'waitlisted' && g.phase === 'closed') {
@@ -584,7 +600,7 @@ function actionHtml(v, me) {
     return `<div class="status off">Sign-ups open ${whenOf(g.opens_at)}<small>${soon ? `In <b class="countdown" data-until="${g.opens_at}">${remaining(g.opens_at)}</b>` : longDay(g.opens_at)}</small></div>`;
   }
   if (g.phase !== 'open') return `<div class="status off">Sign-ups closed</div>`;
-  if (me.blocked) return `<div class="status off">Contact the organizer to play</div>`;
+  if (me.blocked) return `<div class="status off">Contact the organizer to play</div>${ASK}`;
   if (full) return `${btn('pay', 'Join the waitlist')}
       <div class="sub">Free to join. If a spot opens, you'll have ${OFFER_TIME}, to ${free ? 'take it' : 'pay ' + price}.</div>`;
   if (free) return `${btn('pay', 'Sign up — free')}<div class="sub">No payment needed for this game.</div>`;
@@ -694,7 +710,7 @@ function renderHome() {
     ${h.sections.map((s) => sectionHtml(s, h.me)).join('')}
     ${needsTap ? ballots : ''}
     ${waiting ? '' : pushCard()}
-    ${ideaLink()}`;
+    <div class="foot-links">${ideaLink()}${ASK}</div>`;
 
   // Redrawing would interrupt someone reading, scrolling or using a screen reader, so only do it when something changed.
   const look = html.replace(/(class="countdown"[^>]*>)[^<]*/g, '$1');

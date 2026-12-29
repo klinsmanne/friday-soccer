@@ -10,6 +10,7 @@
   --ink: #0f1a13;
   --muted: #5d6b62;
   --line: #dbe3dc;
+  --field: #7f8c84;   /* outline of a box to type in: 3:1 or more, so people can see it */
   --pitch: #0d5c32;
   --pitch-2: #127a43;
   --lime: #c8f03c;
@@ -33,6 +34,7 @@
     --ink: #eef4ef;
     --muted: #9aaba0;
     --line: #24352a;
+    --field: #67796e;
     --pitch: #0f6b3a;
     --pitch-2: #147a42;
     --ok: #4fd38a;
@@ -114,6 +116,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .linkbtn { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; padding: 6px 10px; min-height: 44px; font-size: 14px; }
 .game .linkbtn { color: rgba(255,255,255,.85); }
 .actions-row { display: flex; gap: 10px; margin-top: 10px; }
+/* When a spot has to be paid for, above its button */
+.game .sub + .btn { margin-top: 12px; }
+.shirts + .sub { margin-top: 0; }
+.nowrap { white-space: nowrap; }
 .countdown { font-variant-numeric: tabular-nums; }
 
 /* Lists */
@@ -142,8 +148,9 @@ ol.names li.me { font-weight: 700; }
 /* Forms */
 label { display: block; font-weight: 600; margin: 14px 0 6px; }
 input[type=text], input[type=email], input[type=tel], input[type=number], input[type=time], input[type=date], input[type=search], select, textarea {
-  width: 100%; min-height: 54px; font-weight: 400; padding: 14px; border-radius: 12px; border: 2px solid var(--line); background: var(--card); font-size: 17px;
+  width: 100%; min-height: 54px; font-weight: 400; padding: 14px; border-radius: 12px; border: 2px solid var(--field); background: var(--card); font-size: 17px;
 }
+::placeholder { color: var(--muted); opacity: 1; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--pitch-2); }
 label > input:not([type=checkbox]), label > select, label > textarea { display: block; margin-top: 6px; }
 input.code { font-size: 28px; letter-spacing: .3em; text-align: center; font-family: var(--display); font-weight: 700; }
@@ -159,6 +166,7 @@ textarea { min-height: 110px; resize: vertical; }
 .waiver { background: var(--bg); border-radius: 12px; padding: 12px 14px; font-size: 14px; color: var(--muted); margin-top: 14px; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 0 12px; }
 .err { color: var(--danger); font-size: 14px; margin-top: 8px; min-height: 1em; }
+#p-err:empty { min-height: 0; margin: 0; }
 .hero { text-align: center; padding: 28px 0 8px; }
 .hero img { width: 84px; height: 84px; border-radius: 22px; box-shadow: var(--shadow); }
 .hero h1 { font-size: 44px; text-transform: uppercase; margin-top: 12px; }
@@ -190,7 +198,10 @@ textarea { min-height: 110px; resize: vertical; }
 .row-item .who span { color: var(--muted); font-size: 13px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-item .who .idea { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .row-item .who .idea + span { white-space: normal; }
-.idea-link { display: inline-flex; align-items: center; color: var(--muted); }
+.idea-link, .foot-link { display: inline-flex; align-items: center; color: var(--muted); }
+.foot-link { min-height: 44px; }
+.foot-links p { margin: 0; }
+.game .foot-link { color: rgba(255,255,255,.85); }
 .mini { border: 1px solid var(--line); background: var(--card); border-radius: 10px; min-width: 44px; height: 44px; cursor: pointer; font-weight: 700; padding: 0 10px; }
 .mini:disabled { opacity: .35; cursor: default; }
 .mini.bad { color: var(--danger); }
@@ -232,6 +243,7 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); paddin
 .badge.b-wed { background: #1d4ed8; color: #fff; }
 ol.names li .nm { margin-right: 2px; }
 .dot { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--danger); color: #fff; font-size: 12px; font-weight: 700; text-align: center; line-height: 20px; margin-left: 4px; }
+@media (prefers-color-scheme: dark) { .dot { color: #2a0b08; } }
 .tabs a .dot { line-height: 18px; min-width: 18px; }
 .filters { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { border: 1px solid var(--line); background: var(--card); border-radius: 99px; min-height: 44px; padding: 6px 14px; font-weight: 600; font-size: 14px; cursor: pointer; }
@@ -285,7 +297,7 @@ ol.leaders .nm { flex: 1; }
 .row-item .who .tag.bad { color: var(--danger); }
 .row-item .who .tag.grey { color: var(--muted); }
 .hero, .card { overflow-wrap: anywhere; }
-.row-item .who .phone { display: inline-flex; align-items: center; min-height: 44px; font-size: 17px; font-weight: 700; color: var(--pitch-2); }
+.row-item .who .phone { display: inline-flex; align-items: center; min-height: 44px; font-size: 17px; font-weight: 700; color: var(--ok); }
 .stack-mini { display: grid; gap: 8px; }
 .stack-mini .mini, .invite .row-item .mini { min-width: 44px; height: 44px; }
 .inline-checks { display: flex; flex-wrap: wrap; gap: 0 22px; margin-bottom: 16px; }

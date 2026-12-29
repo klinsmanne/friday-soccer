@@ -30,7 +30,7 @@ async function person(email, link = base, reloadAtCode = false) {
   await page.goto(link);
   await page.fill('#email', email);
   await page.click('text=Send my code');
-  await page.locator('#code').waitFor(); await screen(page, 'code');
+  await page.locator('#code').waitFor(); await askLink(page); await screen(page, 'code');
   if (reloadAtCode) { await page.reload(); await page.locator('#code').waitFor(); }
   await page.fill('#code', '123456');
   await page.click('button:has-text("Sign in")');

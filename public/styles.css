@@ -151,7 +151,7 @@ input[type=text], input[type=email], input[type=tel], input[type=number], input[
   width: 100%; min-height: 54px; font-weight: 400; padding: 14px; border-radius: 12px; border: 2px solid var(--field); background: var(--card); font-size: 17px;
 }
 ::placeholder { color: var(--muted); opacity: 1; }
-input:focus, select:focus, textarea:focus { outline: none; border-color: var(--pitch-2); }
+input:focus, select:focus, textarea:focus { outline: 3px solid var(--ok); outline-offset: -2px; }
 label > input:not([type=checkbox]), label > select, label > textarea { display: block; margin-top: 6px; }
 input.code { font-size: 28px; letter-spacing: .3em; text-align: center; font-family: var(--display); font-weight: 700; }
 textarea { min-height: 110px; resize: vertical; }
@@ -201,7 +201,6 @@ textarea { min-height: 110px; resize: vertical; }
 .idea-link, .foot-link { display: inline-flex; align-items: center; color: var(--muted); }
 .foot-link { min-height: 44px; }
 .foot-links p { margin: 0; }
-.game .foot-link { color: rgba(255,255,255,.85); }
 .mini { border: 1px solid var(--line); background: var(--card); border-radius: 10px; min-width: 44px; height: 44px; cursor: pointer; font-weight: 700; padding: 0 10px; }
 .mini:disabled { opacity: .35; cursor: default; }
 .mini.bad { color: var(--danger); }

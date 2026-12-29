@@ -353,7 +353,7 @@ function renderSignIn(step, error = '') {
       <p class="center small"><button class="linkbtn" type="button" id="back">Use a different email</button>
       · <button class="linkbtn" type="button" id="again">Send a new code</button></p>
       <p class="muted small center">If the email has a sign-in link instead of a code, just tap the link. Can't find it? Check your spam folder.</p>
-    </form>`;
+    </form>${ASK}`;
   const f = document.getElementById('f');
   f.code.focus();
   document.getElementById('back').onclick = () => { store('fs_code', null); renderSignIn('email'); };
@@ -542,7 +542,7 @@ const OFFER_TIME = '2 hours, or 30 minutes close to kickoff';
 const MONEY_BACK = {
   refund_pending: 'Your payment is being returned automatically.',
   released: 'The hold on your card was released, so you weren\'t charged.',
-  refunded: 'Your payment was refunded. It can take 5–10 business days to show up.',
+  refunded: 'Your payment was refunded.',
   refund_failed: 'Your bank couldn\'t accept the refund. The organizer will pay you back another way.',
 };
 
@@ -600,7 +600,7 @@ function actionHtml(v, me) {
     return `<div class="status off">Sign-ups open ${whenOf(g.opens_at)}<small>${soon ? `In <b class="countdown" data-until="${g.opens_at}">${remaining(g.opens_at)}</b>` : longDay(g.opens_at)}</small></div>`;
   }
   if (g.phase !== 'open') return `<div class="status off">Sign-ups closed</div>`;
-  if (me.blocked) return `<div class="status off">Contact the organizer to play</div>${ASK}`;
+  if (me.blocked) return `<div class="status off">Contact the organizer to play</div>`;
   if (full) return `${btn('pay', 'Join the waitlist')}
       <div class="sub">Free to join. If a spot opens, you'll have ${OFFER_TIME}, to ${free ? 'take it' : 'pay ' + price}.</div>`;
   if (free) return `${btn('pay', 'Sign up — free')}<div class="sub">No payment needed for this game.</div>`;

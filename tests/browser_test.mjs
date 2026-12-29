@@ -212,7 +212,35 @@ try {
   await see(player, 'Confirming your spot'); ok('being in one game doesn’t look like payment for another');
   await player.goto(base);
   await goto(player, '#/history');
-  await see(player, 'Signed up'); await see(player, 'Card hold'); await screen(player, 'history'); ok('history says "Signed up" until the game is played');
+  await see(player, 'Signed up'); await see(player, '$8.05 on hold, not charged yet'); await screen(player, 'history'); ok('history says "Signed up" until the game is played');
+  await player.click('summary:has-text("All card activity")'); await see(player, 'Card hold'); ok('every hold, charge and refund can still be looked up');
+  // One line per game, whatever happened to the money
+  const reg = (day, status, pay_state, more = {}) => ({ kickoff_at: `2026-0${day}T03:00:00Z`, category: 'Friday Games', location: 'x', status, cancelled: false, pay_state, amount_cents: 805, ...more });
+  await player.route('**/rpc/my_history', (r) => r.fulfill({ json: { games: [
+    reg('9-26', 'confirmed', 'captured'), reg('9-26', 'dropped', 'released'),        // dropped in time, then signed up again
+    reg('9-19', 'confirmed', 'captured'), reg('9-19', 'dropped', 'captured'),        // dropped late and paid twice
+    reg('9-12', 'cancelled', 'released', { cancelled: true }), reg('9-05', 'cancelled', 'refund_pending', { cancelled: true }),
+    reg('8-29', 'removed', 'refunded'), reg('8-22', 'dropped', 'refund_failed'), reg('8-15', 'confirmed', 'manual', { amount_cents: 0 }),
+    reg('8-08', 'confirmed', 'captured'), reg('8-08', 'dropped', 'refunded'),        // dropped late, signed up again, got the first payment back
+    reg('8-01', 'confirmed', 'captured'),                                            // paid twice for one spot, and the bank sent the refund back
+    reg('7-25', 'cancelled', 'none'), reg('7-25', 'dropped', 'captured'),            // dropped late, then backed out of paying again
+    reg('7-18', 'removed', 'refunded'),                                              // part of it was given back by hand in Stripe
+  ], payments: [
+    { created_at: '2026-07-17T19:00:00Z', kind: 'refunded', amount_cents: 505, kickoff_at: '2026-07-18T03:00:00Z' }, { created_at: '2026-07-16T19:00:00Z', kind: 'charged', amount_cents: 805, kickoff_at: '2026-07-18T03:00:00Z' },
+    ...['refund_failed', 'refunded', 'charged', 'charged'].map((kind) => ({ created_at: '2026-07-30T19:00:00Z', kind, amount_cents: 805, kickoff_at: '2026-08-01T03:00:00Z' })),
+    ...['refunded', 'charged', 'charged'].map((kind) => ({ created_at: '2026-08-07T19:00:00Z', kind, amount_cents: 805, kickoff_at: '2026-08-08T03:00:00Z' })),
+    { created_at: '2026-09-25T01:00:00Z', kind: 'captured', amount_cents: 805, kickoff_at: '2026-09-26T03:00:00Z' }, { created_at: '2026-09-21T19:00:00Z', kind: 'authorized', amount_cents: 805, kickoff_at: '2026-09-26T03:00:00Z' }] } }));
+  await goto(player, '#/'); await goto(player, '#/history'); await see(player, 'Dropped out');
+  assert.deepEqual((await player.locator('.row-item').allInnerTexts()).map((x) => x.replace(/\s*\n+\s*/g, ' | ')), [
+    'Fri, Sep 25 | Friday Games | Paid $8.05 | Played', 'Fri, Sep 18 | Friday Games | Paid $16.10 in 2 payments | Played',
+    'Fri, Sep 11 | Friday Games | Not charged | Game cancelled', 'Fri, Sep 4 | Friday Games | $8.05 is being returned | Game cancelled',
+    'Fri, Aug 28 | Friday Games | $8.05 refunded | Removed', 'Fri, Aug 21 | Friday Games | $8.05 refund came back. The organizer will pay you another way. | Dropped out',
+    'Fri, Aug 14 | Friday Games | Played',
+    'Fri, Aug 7 | Friday Games | Paid $8.05 | Another $8.05 refunded | Played',
+    'Fri, Jul 31 | Friday Games | Paid $8.05 | You paid $8.05 extra. It\'s owed back to you. | Played',
+    'Fri, Jul 24 | Friday Games | Paid $8.05 | Dropped out',
+    'Fri, Jul 17 | Friday Games | $8.05 refunded | Removed']);
+  await screen(player, 'history-many'); await player.unroute('**/rpc/my_history'); ok('each game is one line that says what it cost');
 
   // Losing the connection
   await player.evaluate(() => { const s = JSON.parse(localStorage.fs_session); s.expires_at = 1; localStorage.fs_session = JSON.stringify(s); });

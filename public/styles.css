@@ -206,6 +206,7 @@ textarea { min-height: 110px; resize: vertical; }
 .mini.bad { color: var(--danger); }
 .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .btn-row .btn { font-size: 18px; min-height: 52px; }
+.row-item .who .paid-line { color: var(--ink); font-size: 15px; margin-top: 2px; }
 table.simple { width: 100%; border-collapse: collapse; font-size: 14px; }
 table.simple td, table.simple th { padding: 8px 4px; border-top: 1px solid var(--line); text-align: left; }
 table.simple th { color: var(--muted); font-weight: 600; border-top: 0; }

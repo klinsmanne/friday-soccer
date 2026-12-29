@@ -928,7 +928,10 @@ function moneyLines(regs, payments) {
   // Paying twice for one sign-up isn't in pay_state, only in the card activity.
   const sign = { charged: 1, captured: 1, refunded: -1, refund_failed: 1 };
   const extra = payments.reduce((n, p) => n + (sign[p.kind] || 0) * p.amount_cents, 0) - (sums.captured || 0) - (sums.refund_pending || 0) - (sums.refund_failed || 0);
-  return extra > 0 ? [...lines, `You paid ${money(extra)} extra. It's owed back to you.`] : lines;
+  // Without more charges than paid sign-ups, the difference is a part the organizer gave back in Stripe.
+  const twice = payments.filter((p) => ['charged', 'captured'].includes(p.kind)).length
+    > regs.filter((r) => ['captured', 'refund_pending', 'refunded', 'refund_failed'].includes(r.pay_state)).length;
+  return twice && extra > 0 ? [...lines, `You paid ${money(extra)} extra. It's owed back to you.`] : lines;
 }
 function historyHtml(d) {
   const label = { confirmed: 'Played', dropped: 'Dropped out', removed: 'Removed', cancelled: 'Not completed', expired: 'Not completed', holding: 'Paying', offered: 'Offered', waitlisted: 'Waitlist' };

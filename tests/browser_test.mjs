@@ -224,7 +224,9 @@ try {
     reg('8-08', 'confirmed', 'captured'), reg('8-08', 'dropped', 'refunded'),        // dropped late, signed up again, got the first payment back
     reg('8-01', 'confirmed', 'captured'),                                            // paid twice for one spot, and the bank sent the refund back
     reg('7-25', 'cancelled', 'none'), reg('7-25', 'dropped', 'captured'),            // dropped late, then backed out of paying again
+    reg('7-18', 'removed', 'refunded'),                                              // part of it was given back by hand in Stripe
   ], payments: [
+    { created_at: '2026-07-17T19:00:00Z', kind: 'refunded', amount_cents: 505, kickoff_at: '2026-07-18T03:00:00Z' }, { created_at: '2026-07-16T19:00:00Z', kind: 'charged', amount_cents: 805, kickoff_at: '2026-07-18T03:00:00Z' },
     ...['refund_failed', 'refunded', 'charged', 'charged'].map((kind) => ({ created_at: '2026-07-30T19:00:00Z', kind, amount_cents: 805, kickoff_at: '2026-08-01T03:00:00Z' })),
     ...['refunded', 'charged', 'charged'].map((kind) => ({ created_at: '2026-08-07T19:00:00Z', kind, amount_cents: 805, kickoff_at: '2026-08-08T03:00:00Z' })),
     { created_at: '2026-09-25T01:00:00Z', kind: 'captured', amount_cents: 805, kickoff_at: '2026-09-26T03:00:00Z' }, { created_at: '2026-09-21T19:00:00Z', kind: 'authorized', amount_cents: 805, kickoff_at: '2026-09-26T03:00:00Z' }] } }));
@@ -236,7 +238,8 @@ try {
     'Fri, Aug 14 | Friday Games | Played',
     'Fri, Aug 7 | Friday Games | Paid $8.05 | Another $8.05 refunded | Played',
     'Fri, Jul 31 | Friday Games | Paid $8.05 | You paid $8.05 extra. It\'s owed back to you. | Played',
-    'Fri, Jul 24 | Friday Games | Paid $8.05 | Dropped out']);
+    'Fri, Jul 24 | Friday Games | Paid $8.05 | Dropped out',
+    'Fri, Jul 17 | Friday Games | $8.05 refunded | Removed']);
   await screen(player, 'history-many'); await player.unroute('**/rpc/my_history'); ok('each game is one line that says what it cost');
 
   // Losing the connection

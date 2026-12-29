@@ -30,7 +30,7 @@ async function person(email, link = base, reloadAtCode = false) {
   await page.goto(link);
   await page.fill('#email', email);
   await page.click('text=Send my code');
-  await page.locator('#code').waitFor(); await screen(page, 'code');
+  await page.locator('#code').waitFor(); await askLink(page); await screen(page, 'code');
   if (reloadAtCode) { await page.reload(); await page.locator('#code').waitFor(); }
   await page.fill('#code', '123456');
   await page.click('button:has-text("Sign in")');
@@ -42,6 +42,7 @@ async function screen(page, name) {
   assert.ok(wide <= 0, `${name} is ${wide}px wider than the phone`);
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`), fullPage: true });
 }
+const askLink = (page) => page.locator('a[href^="mailto:"]:has-text("Email the organizer")').first().waitFor();   // stuck people can reach someone
 const goto = async (page, hash) => { await page.evaluate((h) => { location.hash = h; }, hash); };
 const setNow = async (iso, ...pages) => { await fetch(`${base}/__time?t=${encodeURIComponent(iso)}`); for (const p of pages) await p.clock.setSystemTime(new Date(iso)); };
 
@@ -87,9 +88,10 @@ try {
   await player.fill('#p', '(312) 555-0142'); await player.click('button:has-text("Send my request")');
   await see(player, 'Almost there');
   await screen(player, 'pending'); ok('the new player sees they are waiting');
+  await askLink(player); await goto(player, '#/profile'); await see(player, 'Your profile'); await player.click('.top >> text=Back'); await see(player, 'Almost there');
 
   await stranger.goto(link); await stranger.reload();
-  await see(stranger, 'This link has been used'); await screen(stranger, 'used-link'); ok('a forwarded link is dead once used');
+  await see(stranger, 'This link has been used'); await askLink(stranger); await screen(stranger, 'used-link'); ok('a forwarded link is dead once used');
 
   await goto(boss, '#/'); await boss.reload(); await see(boss, '1 membership request');
   await goto(boss, '#/admin/members');
@@ -100,8 +102,20 @@ try {
   await see(boss, 'No requests waiting'); ok('the organizer sees the number, checks it is the one they invited, and approves');
 
   // Changing a name and a number
-  await player.reload(); await see(player, 'Friday Games'); await goto(player, '#/profile');
+  await player.reload(); await see(player, 'Coming soon'); await goto(player, '#/profile');
   await player.locator('#p[readonly]').waitFor();
+  assert.equal(await player.locator('.top a:not(.brand)').count(), 0); ok('nothing on the profile looks like saving except Save');
+  for (const colorScheme of ['light', 'dark']) {        // 3 to 1 is what WCAG asks for the edge of a box to type in
+    await player.emulateMedia({ colorScheme });
+    const contrast = await player.locator('#n').evaluate((el) => {
+      const light = (c) => { const [r, g, b] = c.match(/\d+/g).map((x) => { const v = x / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const s = getComputedStyle(el), [a, b] = [light(s.borderTopColor), light(s.backgroundColor)].sort((x, y) => y - x);
+      return (a + 0.05) / (b + 0.05);
+    });
+    assert.ok(contrast >= 3, `${colorScheme}: the outline of a box is only ${contrast.toFixed(2)} to 1`);
+  }
+  await player.focus('#n'); assert.equal(await player.locator('#n').evaluate((el) => getComputedStyle(el).outlineStyle), 'solid');
+  await player.emulateMedia({ colorScheme: null }); ok('boxes to type in can be seen, in light and dark');
   await player.fill('#n', 'splayer'); await player.click('button:has-text("Save")'); await see(player, 'splayer'); ok('a player changes their name whenever they like');
   await boss.reload(); await see(boss, 'Invited as'); await screen(boss, 'renamed'); ok('the organizer still sees who was invited');
   await boss.locator('.person', { hasText: 'splayer' }).locator('text=Manage').click();
@@ -248,6 +262,7 @@ try {
   });
   await player.route('**/rpc/get_home', (r) => r.abort('internetdisconnected'));
   await player.reload(); await see(player, 'Spot saved for you');
+  assert.match(await player.locator('.game .sub').first().innerText(), /^Pay by \d+:\d\d [AP]M \w+, \w+ \d+ \((30:0\d|29:5\d) left\) or it goes to the next person\.$/); await screen(player, 'saved-spot'); ok('a saved spot says the time to pay by');
   assert.match(await player.locator('.countdown').first().innerText(), /^(30:0\d|29:5\d)$/); ok('a saved copy still counts down correctly');
   await player.unroute('**/rpc/get_home'); await player.reload(); await see(player, "You're in");
 
@@ -331,7 +346,26 @@ try {
   await boss.click('summary:has-text("Dropped / removed")'); await see(boss, 'Refunding'); ok('the organizer refunds someone after removing them');
   await boss.click('#cancel-game'); await boss.click('text=bad weather');
   await see(boss, 'Cancelled'); ok('the organizer cancels the game');
-  await player.reload(); await see(player, 'Game cancelled'); await screen(player, 'cancelled');
+  await player.reload(); await see(player, 'Game cancelled'); await see(player, 'Your payment is being returned'); await askLink(player); await screen(player, 'cancelled');
+  for (const [state, says] of [['released', 'you weren\'t charged'], ['refunded', 'Your payment was refunded'], ['refund_failed', 'pay you back another way'], ['none', null]]) {
+    await player.route('**/rpc/get_home', async (r) => {
+      const res = await r.fetch(); const home = await res.json(); home.sections[0].views[0].my.pay_state = state; await r.fulfill({ response: res, json: home });
+    });
+    await Promise.all([player.waitForResponse('**/rpc/get_home'), player.reload()]);
+    if (says) await see(player, says); else { await player.waitForTimeout(300); assert.equal(await player.locator('.status.off small').count(), 1); }
+    await player.unrouteAll({ behavior: 'wait' });
+  }
+  ok('a cancelled game says what happens to the money, and nothing about money to someone who didn’t pay');
+  // A waitlist offer: when to pay by, then the button the email names
+  await player.route('**/rpc/get_home', async (r) => {
+    const res = await r.fetch(); const home = await res.json(), v = home.sections[0].views[0];
+    v.game.phase = 'open'; v.my = { ...v.my, status: 'offered', reserved_by: null, pay_state: 'none', offer_expires_at: new Date(new Date(home.server_now).getTime() + 90 * 60e3).toISOString() };
+    await r.fulfill({ response: res, json: home });
+  });
+  await player.reload(); await see(player, 'Take my spot · $8.05'); await see(player, 'Pay by'); await screen(player, 'offer'); ok('an offered spot says the time to pay by and uses the same words as the email');
+  await setNow('2026-10-13T04:00:00Z', player); await player.reload(); await see(player, '(clock paused overnight)');   // 11 PM
+  assert.equal(await player.locator('.game .countdown').count(), 0); await setNow(MONDAY, player); ok('at night an offer says its clock is paused');
+  await player.unrouteAll({ behavior: 'wait' }); await player.reload(); await see(player, 'Game cancelled');
   await goto(player, '#/motm'); await see(player, 'Most wins'); await screen(player, 'motm');
   await goto(boss, '#/admin/history'); await see(boss, 'Past games'); await screen(boss, 'admin-history');
 

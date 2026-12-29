@@ -11,6 +11,7 @@ top of `public/styles.css`; use those and don't write a color or a font into a s
 - Shirts show spots: solid is taken, paler is held, faint is open. Don't add a second way to show the same thing.
 - Color never carries meaning alone. Say it in words too.
 - Light and dark follow the phone. Check both.
+- `--line` is for dividers. A box to type in uses `--field`, which is dark enough to see.
 
 ## Parts to reuse
 | Need | Use |
@@ -30,7 +31,8 @@ screen should replace something.
 - One word for one thing: *spot*, *waitlist*, *drop out*, *organizer*, *sign up* for a game and *sign in* to the app.
 - A button says what happens and what it costs: "Sign up & pay $8.05".
 - An error says what to do next and never blames the player.
-- Days with times, always Central: "Thursday, 8:00 PM".
+- Days with times, always Central: "Thursday, 8:00 PM". A deadline gives the time first and the countdown after it.
+- Where only the organizer can help, show `ASK` ("Questions? Email the organizer").
 
 ## Emails and notifications
 One subject, one or two sentences, one button that opens the right place. Send one only when someone has to act or their spot changed.

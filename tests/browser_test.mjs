@@ -114,6 +114,7 @@ try {
     });
     assert.ok(contrast >= 3, `${colorScheme}: the outline of a box is only ${contrast.toFixed(2)} to 1`);
   }
+  await player.focus('#n'); assert.equal(await player.locator('#n').evaluate((el) => getComputedStyle(el).outlineStyle), 'solid');
   await player.emulateMedia({ colorScheme: null }); ok('boxes to type in can be seen, in light and dark');
   await player.fill('#n', 'splayer'); await player.click('button:has-text("Save")'); await see(player, 'splayer'); ok('a player changes their name whenever they like');
   await boss.reload(); await see(boss, 'Invited as'); await screen(boss, 'renamed'); ok('the organizer still sees who was invited');
@@ -362,6 +363,8 @@ try {
     await r.fulfill({ response: res, json: home });
   });
   await player.reload(); await see(player, 'Take my spot · $8.05'); await see(player, 'Pay by'); await screen(player, 'offer'); ok('an offered spot says the time to pay by and uses the same words as the email');
+  await setNow('2026-10-13T04:00:00Z', player); await player.reload(); await see(player, '(clock paused overnight)');   // 11 PM
+  assert.equal(await player.locator('.game .countdown').count(), 0); await setNow(MONDAY, player); ok('at night an offer says its clock is paused');
   await player.unrouteAll({ behavior: 'wait' }); await player.reload(); await see(player, 'Game cancelled');
   await goto(player, '#/motm'); await see(player, 'Most wins'); await screen(player, 'motm');
   await goto(boss, '#/admin/history'); await see(boss, 'Past games'); await screen(boss, 'admin-history');

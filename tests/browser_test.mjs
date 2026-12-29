@@ -225,7 +225,7 @@ try {
     { created_at: '2026-09-25T01:00:00Z', kind: 'captured', amount_cents: 805, kickoff_at: '2026-09-26T03:00:00Z' }, { created_at: '2026-09-21T19:00:00Z', kind: 'authorized', amount_cents: 805, kickoff_at: '2026-09-26T03:00:00Z' }] } }));
   await goto(player, '#/'); await goto(player, '#/history'); await see(player, 'Dropped out');
   assert.deepEqual((await player.locator('.row-item').allInnerTexts()).map((x) => x.replace(/\s*\n+\s*/g, ' | ')), [
-    'Fri, Sep 25 | Friday Games | Paid $8.05 | Played', 'Fri, Sep 18 | Friday Games | Paid $16.10 | Played',
+    'Fri, Sep 25 | Friday Games | Paid $8.05 | Played', 'Fri, Sep 18 | Friday Games | Paid $16.10 in 2 payments | Played',
     'Fri, Sep 11 | Friday Games | Not charged | Game cancelled', 'Fri, Sep 4 | Friday Games | $8.05 is being returned | Game cancelled',
     'Fri, Aug 28 | Friday Games | $8.05 refunded | Removed', 'Fri, Aug 21 | Friday Games | $8.05 refund came back. The organizer will pay you another way. | Dropped out',
     'Fri, Aug 14 | Friday Games | Played']);

@@ -915,14 +915,14 @@ async function enablePush() {
 const renderHistory = () => showPage('my_history', historyHtml);
 // What a game cost, in one line. Someone can sign up for a game more than once, so this adds up all their sign-ups for it.
 const MONEY_LINE = {
-  captured: (x) => `Paid ${x}`, authorized: (x) => `${x} on hold, not charged yet`, refund_pending: (x) => `${x} is being returned`,
+  captured: (x, n) => `Paid ${x}${n > 1 ? ` in ${n} payments` : ''}`, authorized: (x) => `${x} on hold, not charged yet`, refund_pending: (x) => `${x} is being returned`,
   refunded: (x) => `${x} refunded`, refund_failed: (x) => `${x} refund came back. The organizer will pay you another way.`, released: () => 'Not charged',
 };
 function moneyLines(regs) {
   const sums = {};
   for (const r of regs) if (MONEY_LINE[r.pay_state]) sums[r.pay_state] = (sums[r.pay_state] || 0) + (r.amount_cents || 0);
   const kinds = Object.keys(MONEY_LINE).filter((k) => k in sums && (k !== 'released' || Object.keys(sums).length === 1));
-  return kinds.map((k) => MONEY_LINE[k](money(sums[k])));
+  return kinds.map((k) => MONEY_LINE[k](money(sums[k]), regs.filter((r) => r.pay_state === k).length));
 }
 function historyHtml(d) {
   const label = { confirmed: 'Played', dropped: 'Dropped out', removed: 'Removed', cancelled: 'Cancelled', expired: 'Not completed', holding: 'Paying', offered: 'Offered', waitlisted: 'Waitlist' };

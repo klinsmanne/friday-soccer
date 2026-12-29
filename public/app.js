@@ -108,7 +108,8 @@ async function authCall(path, body) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     const err = new Error(d.msg || d.error_description || d.message || 'Something went wrong. Please try again.');
-    err.status = r.status; err.code = d.error_code;
+    // Without an explanation, it isn't the sign-in service answering but something on the way, like a network's "blocked" page.
+    err.status = r.status; err.code = d.error_code; err.answered = Boolean(d.error_code || d.error || d.msg || d.message);
     throw err;
   }
   return d;
@@ -127,7 +128,7 @@ async function token() {
         .then((d) => { if (!d.access_token) throw noConnection(); setSession(d); })   // an answer cut off halfway isn't a "no"
         .catch((e) => {
           // Only a real "no" signs the player out. A lost connection or a busy server is worth another try.
-          if (e.status >= 400 && e.status < 500 && e.status !== 429) setSession(null);
+          if (e.answered && e.status >= 400 && e.status < 500 && e.status !== 429) setSession(null);
           else throw noConnection();
         })
         .finally(() => { S.refreshing = null; });
@@ -156,7 +157,11 @@ async function rpc(fn, args = {}) {
     body: JSON.stringify(args),
   });
   const text = await r.text().catch(() => { throw noConnection(); });
-  if (r.status === 401) { signedOut(); throw new Error('Please sign in again.'); }
+  if (r.status === 401) {
+    let no; try { no = JSON.parse(text); } catch {}
+    if (!no || !(no.message || no.code)) throw noConnection();   // a network's own page, not our database saying no
+    signedOut(); throw new Error('Please sign in again.');
+  }
   if (!r.ok) {
     let m = 'Something went wrong. Please try again.';
     try { m = JSON.parse(text).message || m; } catch {}

@@ -205,7 +205,26 @@ try {
   await player.route('**/auth/v1/token*', (r) => r.abort('internetdisconnected'));
   await player.goto(base); await see(player, 'Check your internet connection'); await screen(player, 'offline');
   assert.ok(await player.evaluate(() => JSON.parse(localStorage.fs_session))); ok('a lost connection doesn’t sign the player out');
+  // A work or hotel network answers with its own "blocked" page (often 403; 400 here), which isn't our sign-in service saying no.
+  await player.unroute('**/auth/v1/token*');
+  await player.route('**/auth/v1/token*', (r) => r.fulfill({ status: 400, contentType: 'text/html', body: '<h1>Blocked</h1>' }));
+  await player.goto(base); await see(player, 'Check your internet connection');
+  assert.ok(await player.evaluate(() => JSON.parse(localStorage.fs_session))); ok('a network that blocks the page doesn’t sign the player out');
+  // A real "no" does sign them out: otherwise they would be told to check their connection for ever.
+  const kept = await player.evaluate(() => localStorage.fs_session);
+  await player.unroute('**/auth/v1/token*');
+  await player.route('**/auth/v1/token*', (r) => r.fulfill({ status: 400, json: { error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' } }));
+  await player.goto(base); await see(player, 'Send my code');
+  assert.ok(!(await player.evaluate(() => JSON.parse(localStorage.fs_session || 'null')))); ok('a sign-in that really ended leads to the sign-in screen');
+  await player.evaluate((s) => { localStorage.fs_session = s; }, kept);
+  await player.unroute('**/auth/v1/token*');
   await player.evaluate(() => { const s = JSON.parse(localStorage.fs_session); s.expires_at = 4e9; localStorage.fs_session = JSON.stringify(s); });
+  // The same when the network blocks a question to the database
+  await player.route('**/rpc/get_home', (r) => r.fulfill({ status: 401, contentType: 'text/html', body: '<h1>Sign in to the Wi-Fi</h1>' }));
+  await player.reload(); await see(player, 'Check your internet connection');
+  assert.ok(await player.evaluate(() => JSON.parse(localStorage.fs_session))); ok('a network’s own sign-in page doesn’t sign the player out');
+  await player.unroute('**/rpc/get_home');
+  const wifi = problems.findIndex((x) => /status of 401 .*get_home/.test(x)); assert.ok(wifi >= 0); problems.splice(wifi, 1);   // the answer faked just above
   await player.reload(); await see(player, "You're in");
 
   // Bad signal: the last screen still shows, at once, and says how old it is
@@ -243,7 +262,7 @@ try {
   await player.evaluate(() => { for (let i = 0; i < 2; i++) document.dispatchEvent(new Event('visibilitychange')); });
   await player.waitForTimeout(1300);
   assert.equal(await player.locator('text=Old Answer').count(), 0); ok('an older answer that arrives late is ignored');
-  await player.unroute('**/rpc/get_home');
+  await player.unrouteAll({ behavior: 'wait' });   // an answer still on its way would fail the whole run
 
   // Voting: a long list is above the game only until someone votes
   let vote = null;
@@ -257,7 +276,7 @@ try {
   await player.reload(); await player.click('[data-who="id-3"]'); await see(player, 'You voted for Voter 3');
   assert.ok(!(await player.locator('[data-who="id-3"]').isVisible())); await screen(player, 'voted');
   await player.click('summary:has-text("You voted")'); await player.locator('[data-who="id-4"]').waitFor(); ok('after voting, the list folds away and can be opened to change the vote');
-  await player.unroute('**/rpc/get_home'); await player.unroute('**/rpc/motm_vote');
+  await player.unrouteAll({ behavior: 'wait' });
   await player.reload(); await player.locator('.ballot').waitFor({ state: 'detached' });
 
   // Refreshing in the background leaves the screen alone when nothing changed
@@ -342,7 +361,7 @@ try {
   await goto(player, '#/'); await player.reload(); await player.waitForTimeout(200);
   await goto(player, '#/profile'); await player.fill('#n', '555 0100'); await player.waitForTimeout(1000);
   assert.equal(await player.inputValue('#n'), '555 0100'); ok('a load that fails late doesn’t wipe the page they are on');
-  await player.unroute('**/rpc/get_home');
+  await player.unrouteAll({ behavior: 'wait' });
 
   // Signing out, with a second tab open
   const tab = await player.context().newPage(); await tab.goto(base); await see(tab, 'Sam Player');

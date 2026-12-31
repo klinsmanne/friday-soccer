@@ -31,10 +31,40 @@ async function person(email, link = base, reloadAtCode = false) {
   await page.fill('#email', email);
   await page.click('text=Send my code');
   await page.locator('#code').waitFor(); await askLink(page); await screen(page, 'code');
+  if (reloadAtCode) await codeProblems(page);
   if (reloadAtCode) { await page.reload(); await page.locator('#code').waitFor(); }
   await page.fill('#code', '123456');
   await page.click('button:has-text("Sign in")');
   return page;
+}
+// Only a real "no" from the sign-in service means the code is wrong. Whatever happens, the code stays in the box.
+async function codeProblems(page) {
+  const verify = '**/auth/v1/verify', seen = problems.length;
+  const says = async (answer, text) => {
+    await page.route(verify, answer);
+    await page.fill('#code', '123456'); await page.click('button:has-text("Sign in")');
+    await page.locator('#f .err', { hasText: text }).waitFor();
+    assert.equal(await page.inputValue('#code'), '123456'); assert.ok(await page.locator('button:has-text("Sign in")').isEnabled());
+    assert.equal(await page.evaluate(() => localStorage.getItem('fs_session')), null); await page.unroute(verify);
+  };
+  await says((r) => r.abort('internetdisconnected'), 'Check your internet connection'); await screen(page, 'code-no-signal');
+  await says((r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"access_tok' }), 'Check your internet connection');
+  await says((r) => r.fulfill({ status: 403, contentType: 'text/html', body: '<h1>Blocked</h1>' }), 'Please try again');
+  await says((r) => r.fulfill({ status: 503, json: { msg: 'upstream connect error' } }), 'went wrong on our side');
+  await says((r) => r.fulfill({ status: 429, json: { error_code: 'over_request_rate_limit', msg: 'Request rate limit reached' } }), 'Too many tries');
+  ok('trouble on the way isn’t reported as a wrong code, and the code stays in the box');
+  await says((r) => r.fulfill({ status: 403, json: { error_code: 'otp_expired', msg: 'Token has expired or is invalid' } }), 'That code didn\'t work'); ok('a wrong code is still called wrong');
+  // Asking for codes too often
+  for (const [status, msg, text] of [[429, 'email rate limit exceeded', 'Too many sign-in emails were sent just now'], [429, 'For security purposes, you can only request this after 51 seconds.', 'Please wait 51 seconds'],
+    [500, 'Error sending magic link email', 'We couldn\'t send the email'], [503, 'name resolution failed', 'went wrong on our side']]) {
+    await page.route('**/auth/v1/otp', (r) => r.fulfill({ status, json: { error_code: status === 429 ? 'over_email_send_rate_limit' : 'unexpected_failure', msg } }));
+    await page.click('text=Send a new code'); await page.locator('#toast.show', { hasText: text }).waitFor(); await page.unroute('**/auth/v1/otp');
+  }
+  await page.click('text=Send a new code'); await page.locator('#toast.show', { hasText: 'New code sent' }).waitFor(); assert.equal(await page.inputValue('#code'), '');
+  ok('when a code can’t be sent, it says why and how long to wait');
+  const link = await page.context().newPage(); await link.goto(`${base}/#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid`);
+  await link.locator('#toast.show', { hasText: 'That sign-in link has expired or was already used' }).waitFor(); await link.close(); ok('an old sign-in link says what to do next');
+  const faked = problems.splice(seen); assert.ok(faked.every((x) => /status of (403|429|500|503)/.test(x)), faked.join());   // the answers faked above
 }
 const see = (page, text) => page.locator(`text=${text}`).first().waitFor();
 async function screen(page, name) {
@@ -75,7 +105,11 @@ try {
   await see(stranger, 'We don\'t know that email'); await screen(stranger, 'not-invited'); ok('someone without an invitation can’t sign in');
   await stranger.fill('#email', 'mail-down@example.com'); await stranger.click('text=Send my code');
   await see(stranger, 'couldn\'t send the email'); ok('an email outage isn’t blamed on the player');
+  await stranger.route('**/rpc/invite_status', (r) => r.abort('internetdisconnected'));
   await stranger.goto(`${base}/#/join/00000000000000000000`); await stranger.reload();
+  await see(stranger, 'Check your internet connection'); await stranger.unroute('**/rpc/invite_status');
+  await stranger.route('**/rpc/invite_status', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '"unkno' })); await stranger.reload();
+  await see(stranger, 'Check your internet connection'); await stranger.unroute('**/rpc/invite_status'); await stranger.click('#retry');
   await see(stranger, 'This invitation doesn\'t work'); ok('a made-up link is turned away');
 
   const player = await person('player@example.com', link, true); ok('coming back from the email app carries on at the code');
@@ -361,9 +395,10 @@ try {
   await boss.click('text=Save Friday Games'); await see(boss, 'Saved'); ok('settings save');
 
   // Dropping out, then cancelling
-  await goto(player, '#/'); await player.click('text=drop out');
+  await player.goto(`${base}/?checkout=cancelled`); await see(player, "You didn't finish paying"); await player.click('text=drop out');
   await see(player, "You'll get your $8.05 back"); await screen(player, 'drop');
   await player.click('text=Yes, drop me'); await see(player, 'Sign up & pay $8.05'); ok('the player drops out');
+  assert.equal(await player.locator("text=You didn't finish paying").count(), 0); ok('giving up a spot also ends the reminder to finish paying');
   await player.click('text=Sign up & pay $8.05'); await see(player, "you're in!");
   await goto(boss, '#/admin/games'); await boss.click('a:has-text("Fri, Oct 16")');
   await boss.click('[data-reorder]:has-text("Done")');   // left on from the reordering above
@@ -384,6 +419,23 @@ try {
     await player.unrouteAll({ behavior: 'wait' });
   }
   ok('a cancelled game says what happens to the money, and nothing about money to someone who didn’t pay');
+  // Dropped late: what happens to the money. An organizer can still fill the spot after sign-ups close, so nothing here is final.
+  for (const [name, phase, my, says, never] of [
+    ['pending', 'open', { status: 'dropped', pay_state: 'captured', late_drop_refund: 'pending' }, 'If someone takes your spot, you\'ll be refunded', 'haven\'t been refunded'],
+    ['forfeited', 'closed', { status: 'dropped', pay_state: 'captured', late_drop_refund: 'forfeited' }, 'nobody has taken your spot, so you haven\'t been refunded', 'no refund'],
+    ['refunded', 'closed', { status: 'dropped', pay_state: 'refunded', late_drop_refund: 'refunded' }, 'Sign-ups closed', 'after the deadline'],
+    ['never-charged', 'closed', { status: 'dropped', pay_state: 'released', late_drop_refund: 'forfeited' }, 'Sign-ups closed', 'after the deadline'],
+    // Back on the waitlist after a late drop: the first payment was kept, so "you weren't charged" would be wrong
+    ['waited', 'closed', { status: 'waitlisted', pay_state: 'none', late_drop_refund: null, position: 1 }, 'You didn\'t get a spot this time', 'charged']]) {
+    await player.route('**/rpc/get_home', async (r) => {
+      const res = await r.fetch(); const home = await res.json(), v = home.sections[0].views[0];
+      v.game.phase = phase; v.my = { ...v.my, ...my }; await r.fulfill({ response: res, json: home });
+    });
+    await Promise.all([player.waitForResponse('**/rpc/get_home'), player.reload()]);
+    await see(player, says); assert.equal(await player.locator(`text=${never}`).count(), 0, name);
+    await screen(player, `late-${name}`); await player.unrouteAll({ behavior: 'wait' });
+  }
+  ok('someone who dropped late is told the truth about their money');
   // A waitlist offer: when to pay by, then the button the email names
   await player.route('**/rpc/get_home', async (r) => {
     const res = await r.fetch(); const home = await res.json(), v = home.sections[0].views[0];

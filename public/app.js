@@ -656,7 +656,7 @@ function sectionHtml(sec, me) {
 
 function gameBlockHtml(v, me) {
   const g = v.game;
-  // An organizer can still fill the spot after sign-ups close, so "not refunded" is never said as final. Released means the card was never charged.
+  // An organizer can still fill the spot after sign-ups close, so this doesn't say a refund is impossible. Released means the card was never charged.
   const late = v.my && v.my.status === 'dropped' && v.my.pay_state !== 'released' && {
     pending: 'You dropped out after the deadline. If someone takes your spot, you\'ll be refunded automatically.',
     forfeited: 'You dropped out after the deadline and nobody has taken your spot, so you haven\'t been refunded.',
@@ -835,7 +835,7 @@ async function handleAction(act, gameId, btn) {
     else if (my.is_manual || !g.price_cents) text = 'Your spot will go to the next person.';
     else if (new Date() < new Date(g.drop_deadline_at)) text = `You'll get your ${money(g.price_cents)} back automatically.`;
     else if (g.phase === 'open') text = `It's past the drop deadline (${whenOf(g.drop_deadline_at)}), so you'll only get a refund if someone takes your spot.`;
-    else text = 'Sign-ups are closed, so there\'s no refund.';
+    else text = 'Sign-ups are closed, so you\'ll only get a refund if the organizer still fills your spot.';
     const ok = await modal({ title, text: esc(text), buttons: [{ label: yes, cls: 'danger', value: true }, { label: no, cls: 'secondary', value: false }] });
     if (!ok) return;
     btn.disabled = true; btn.textContent = 'One moment…'; S.homeHtml = null;
@@ -1671,7 +1671,7 @@ if (location.hash.includes('access_token=')) {
   history.replaceState(null, '', '/');
 } else if (location.hash.includes('error_description=')) {
   history.replaceState(null, '', '/');
-  if (!S.session) setTimeout(() => toast('That sign-in link has expired or was already used. Ask for a new code here.', 8000), 300);
+  if (!S.session) setTimeout(() => toast('That sign-in link didn\'t work. It may be old or already used. Ask for a new code here.', 8000), 300);
 }
 route();
 if (saved && S.home && onHome()) loadHome();

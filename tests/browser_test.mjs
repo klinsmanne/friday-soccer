@@ -63,7 +63,7 @@ async function codeProblems(page) {
   await page.click('text=Send a new code'); await page.locator('#toast.show', { hasText: 'New code sent' }).waitFor(); assert.equal(await page.inputValue('#code'), '');
   ok('when a code can’t be sent, it says why and how long to wait');
   const link = await page.context().newPage(); await link.goto(`${base}/#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid`);
-  await link.locator('#toast.show', { hasText: 'That sign-in link has expired or was already used' }).waitFor(); await link.close(); ok('an old sign-in link says what to do next');
+  await link.locator('#toast.show', { hasText: 'That sign-in link didn\'t work' }).waitFor(); await link.close(); ok('an old sign-in link says what to do next');
   const faked = problems.splice(seen); assert.ok(faked.every((x) => /status of (403|429|500|503)/.test(x)), faked.join());   // the answers faked above
 }
 const see = (page, text) => page.locator(`text=${text}`).first().waitFor();
@@ -105,6 +105,9 @@ try {
   await see(stranger, 'We don\'t know that email'); await screen(stranger, 'not-invited'); ok('someone without an invitation can’t sign in');
   await stranger.fill('#email', 'mail-down@example.com'); await stranger.click('text=Send my code');
   await see(stranger, 'couldn\'t send the email'); ok('an email outage isn’t blamed on the player');
+  await stranger.route('**/auth/v1/otp', (r) => (r.request().postDataJSON().create_user ? r.fulfill({ status: 503, json: { msg: 'name resolution failed' } }) : r.continue()));
+  await stranger.fill('#email', 'new@example.com'); await stranger.click('text=Send my code'); await see(stranger, 'went wrong on our side'); await stranger.unroute('**/auth/v1/otp');
+  const busy = problems.findIndex((x) => /status of 503 .*otp/.test(x)); assert.ok(busy >= 0); problems.splice(busy, 1);   // the answer faked just above
   await stranger.route('**/rpc/invite_status', (r) => r.abort('internetdisconnected'));
   await stranger.goto(`${base}/#/join/00000000000000000000`); await stranger.reload();
   await see(stranger, 'Check your internet connection'); await stranger.unroute('**/rpc/invite_status');
@@ -245,6 +248,8 @@ try {
   await player.goto(`${base}/?paid=1&game=999`);
   await see(player, 'Confirming your spot'); ok('being in one game doesn’t look like payment for another');
   await player.goto(base);
+  const oldLink = await player.context().newPage(); await oldLink.goto(`${base}/#error=access_denied&error_description=Email+link+is+invalid`);
+  await see(oldLink, "You're in"); await oldLink.waitForTimeout(500); assert.equal(await oldLink.locator('#toast.show').count(), 0); await oldLink.close(); ok('an old sign-in link doesn’t bother someone who is already signed in');
   await goto(player, '#/history');
   await see(player, 'Signed up'); await see(player, '$8.05 on hold, not charged yet'); await screen(player, 'history'); ok('history says "Signed up" until the game is played');
   await player.click('summary:has-text("All card activity")'); await see(player, 'Card hold'); ok('every hold, charge and refund can still be looked up');
@@ -435,6 +440,13 @@ try {
     await see(player, says); assert.equal(await player.locator(`text=${never}`).count(), 0, name);
     await screen(player, `late-${name}`); await player.unrouteAll({ behavior: 'wait' });
   }
+  // Dropping after sign-ups close: the pop-up doesn't rule out a refund either
+  await player.route('**/rpc/get_home', async (r) => {
+    const res = await r.fetch(); const home = await res.json(), v = home.sections[0].views[0];
+    v.game.phase = 'closed'; v.game.drop_deadline_at = '2026-10-12T00:00:00Z'; v.my = { ...v.my, status: 'confirmed', pay_state: 'captured' }; await r.fulfill({ response: res, json: home });
+  });
+  await player.reload(); await player.click('text=drop out'); await see(player, 'only get a refund if the organizer still fills your spot');
+  await player.click('.modal button:has-text("Keep my spot")'); await player.unrouteAll({ behavior: 'wait' });
   ok('someone who dropped late is told the truth about their money');
   // A waitlist offer: when to pay by, then the button the email names
   await player.route('**/rpc/get_home', async (r) => {

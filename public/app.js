@@ -95,9 +95,17 @@ async function config() {
   if (!S.cfg) {
     const r = await send('/api/config');
     if (!r.ok) throw new Error('Something went wrong. Please try again.');
-    S.cfg = await r.json();
+    S.cfg = await r.json().catch(() => { throw noConnection(); });
   }
   return S.cfg;
+}
+
+// The sign-in service limits how often someone can ask. Its own words for that are for programmers.
+function tooMany(d) {
+  const wait = /after (\d+) second/.exec(d.msg || d.message || '');
+  if (wait) return `Please wait ${wait[1]} seconds, then try again.`;
+  return d.error_code === 'over_email_send_rate_limit' ? 'Too many sign-in emails were sent just now. Wait a few minutes, then try again.'
+    : 'Too many tries. Wait a few minutes, then try again.';
 }
 
 async function authCall(path, body) {
@@ -107,7 +115,7 @@ async function authCall(path, body) {
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    const err = new Error(d.msg || d.error_description || d.message || 'Something went wrong. Please try again.');
+    const err = new Error(r.status === 429 ? tooMany(d) : d.msg || d.error_description || d.message || 'Something went wrong. Please try again.');
     // Without an explanation, it isn't the sign-in service answering but something on the way, like a network's "blocked" page.
     err.status = r.status; err.code = d.error_code; err.answered = Boolean(d.error_code || d.error || d.msg || d.message);
     throw err;
@@ -141,11 +149,11 @@ async function token() {
 // The one question a visitor can ask before signing in: does this invitation still work?
 async function inviteStatus(tok) {
   const c = await config();
-  const r = await fetch(`${c.supabaseUrl}/rest/v1/rpc/invite_status`, {
+  const r = await send(`${c.supabaseUrl}/rest/v1/rpc/invite_status`, {
     method: 'POST', headers: { apikey: c.supabaseKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_token: tok }),
   });
   if (!r.ok) throw new Error('Couldn\'t check your invitation. Please try again.');
-  return r.json();
+  return r.json().catch(() => { throw noConnection(); });
 }
 
 async function rpc(fn, args = {}) {
@@ -299,14 +307,16 @@ function renderInviteOnly() {
 async function sendCode() {
   const invite = stored('fs_invite');
   const done = () => store('fs_code', { email: S.email, at: Date.now() });
+  const outage = (e) => new Error(/sending/i.test(e.message) ? 'We couldn\'t send the email. Please try again in a few minutes.'
+    : 'Something went wrong on our side. Please try again in a minute.');
   try { await authCall('otp', { email: S.email, create_user: false }); return done(); }
-  catch (e) { if (e.code !== 'otp_disabled' && e.status !== 422) throw e; }
+  catch (e) { if (e.status >= 500) throw outage(e); if (e.code !== 'otp_disabled' && e.status !== 422) throw e; }
   // No account yet: only an open invitation, or an organizer's email, can start one.
   try { await authCall('otp', { email: S.email, create_user: true, data: invite ? { invite } : {} }); return done(); }
   catch (e) {
-    if (e.status !== 500) throw e;
-    if (/sending/i.test(e.message)) throw new Error('We couldn\'t send the email. Please try again in a few minutes.');
-    if (invite && await inviteStatus(invite) === 'ok') throw new Error('Something went wrong on our side. Please try again in a minute.');
+    if (!(e.status >= 500)) throw e;
+    // A plain 500 is also how the database refuses an email without an invitation.
+    if (e.status > 500 || /sending/i.test(e.message) || (invite && await inviteStatus(invite) === 'ok')) throw outage(e);
     throw new Error(invite ? 'This invitation can\'t be used any more. Ask the organizer for a new one.'
       : 'We don\'t know that email. Check the spelling. If you\'re new, open the personal link the organizer sent you.');
   }
@@ -358,16 +368,25 @@ function renderSignIn(step, error = '') {
   f.code.focus();
   document.getElementById('back').onclick = () => { store('fs_code', null); renderSignIn('email'); };
   document.getElementById('again').onclick = async () => {
-    try { await sendCode(); toast('New code sent'); } catch (e) { toast(e.message); }
+    try { await sendCode(); f.code.value = ''; toast('New code sent'); } catch (e) { toast(e.message); }
   };
   f.onsubmit = async (e) => {
     e.preventDefault();
-    const b = f.querySelector('button[type=submit]'); b.disabled = true; b.textContent = 'Checking…';
+    const b = f.querySelector('button[type=submit]'), says = f.querySelector('.err'); b.disabled = true; b.textContent = 'Checking…'; says.textContent = '';
     try {
-      setSession(await authCall('verify', { type: 'email', email: S.email, token: f.code.value.replace(/\D/g, '') }));
+      const d = await authCall('verify', { type: 'email', email: S.email, token: f.code.value.replace(/\D/g, '') });
+      if (!d.access_token) throw noConnection();      // an answer cut off halfway
+      setSession(d);
       store('fs_code', null); store('fs_home', null); S.login++;
       S.home = null; location.hash = '#/'; route();
-    } catch (err) { renderSignIn('code', 'That code didn\'t work. Check it, or send a new one.'); }
+    } catch (err) {
+      // Only a real "no" means the code is wrong. After anything else the same code may still work, so keep it in the box.
+      const wrong = err.answered && err.status >= 400 && err.status < 500 && err.status !== 429;
+      b.disabled = false; b.textContent = 'Sign in';
+      says.textContent = wrong ? 'That code didn\'t work. Check it, or send a new one.'
+        : err.status >= 500 ? 'Something went wrong on our side. Please try again in a minute.' : err.message;
+      if (wrong) f.code.select();
+    }
   };
 }
 
@@ -589,7 +608,7 @@ function actionHtml(v, me) {
       ${link('drop', 'No thanks, give it to the next person')}`;
   }
   if (active && active.status === 'waitlisted' && g.phase === 'closed') {
-    return '<div class="status off">Sign-ups closed<small>You didn\'t get a spot this time, and you weren\'t charged.</small></div>';
+    return '<div class="status off">Sign-ups closed<small>You didn\'t get a spot this time. Being on the waitlist is free.</small></div>';
   }
   if (active && active.status === 'waitlisted') {
     return `<div class="status wait">You're #${active.position} on the waitlist<small>We'll tell you the moment a spot opens. You'll have ${OFFER_TIME}, to ${free ? 'take it' : 'pay'}.</small></div>
@@ -637,8 +656,12 @@ function sectionHtml(sec, me) {
 
 function gameBlockHtml(v, me) {
   const g = v.game;
-  const lateDrop = v.my && v.my.status === 'dropped' && v.my.late_drop_refund === 'pending'
-    ? `<div class="notice warn">You dropped after the deadline. If someone takes your spot, you'll be refunded automatically.</div>` : '';
+  // An organizer can still fill the spot after sign-ups close, so this doesn't say a refund is impossible. Released means the card was never charged.
+  const late = v.my && v.my.status === 'dropped' && v.my.pay_state !== 'released' && {
+    pending: 'You dropped out after the deadline. If someone takes your spot, you\'ll be refunded automatically.',
+    forfeited: 'You dropped out after the deadline and nobody has taken your spot, so you haven\'t been refunded.',
+  }[v.my.late_drop_refund];
+  const lateDrop = late ? `<div class="notice warn">${late}</div>` : '';
   const names = (list, extra) => list.map((p) => `<li class="${p.me ? 'me' : ''}"><span class="nm">${esc(p.name)}</span>${trophyHtml(p.badges)}${extra(p)}${p.me ? ' <span class="tag">You</span>' : ''}</li>`).join('');
   const left = g.max_players - g.spots_taken;
   return `<div class="game-block"><div class="game-main">${lateDrop}
@@ -812,11 +835,11 @@ async function handleAction(act, gameId, btn) {
     else if (my.is_manual || !g.price_cents) text = 'Your spot will go to the next person.';
     else if (new Date() < new Date(g.drop_deadline_at)) text = `You'll get your ${money(g.price_cents)} back automatically.`;
     else if (g.phase === 'open') text = `It's past the drop deadline (${whenOf(g.drop_deadline_at)}), so you'll only get a refund if someone takes your spot.`;
-    else text = 'Sign-ups are closed, so there\'s no refund.';
+    else text = 'Sign-ups are closed, so you\'ll only get a refund if the organizer still fills your spot.';
     const ok = await modal({ title, text: esc(text), buttons: [{ label: yes, cls: 'danger', value: true }, { label: no, cls: 'secondary', value: false }] });
     if (!ok) return;
     btn.disabled = true; btn.textContent = 'One moment…'; S.homeHtml = null;
-    try { const r = await rpc('drop_out', { p_game: gameId }); kick(); toast(r.message, 6000); } catch (e) { toast(e.message); }
+    try { const r = await rpc('drop_out', { p_game: gameId }); S.unpaidAt = 0; kick(); toast(r.message, 6000); } catch (e) { toast(e.message); }
     await loadHome();
   }
 }
@@ -1647,9 +1670,8 @@ if (location.hash.includes('access_token=')) {
   setSession({ access_token: p.get('access_token'), refresh_token: p.get('refresh_token'), expires_in: Number(p.get('expires_in') || 3600) });
   history.replaceState(null, '', '/');
 } else if (location.hash.includes('error_description=')) {
-  const p = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, '', '/');
-  setTimeout(() => toast(p.get('error_description') || 'That sign-in link didn\'t work. Please request a new one.', 6000), 300);
+  if (!S.session) setTimeout(() => toast('That sign-in link didn\'t work. It may be old or already used. Ask for a new code here.', 8000), 300);
 }
 route();
 if (saved && S.home && onHome()) loadHome();
